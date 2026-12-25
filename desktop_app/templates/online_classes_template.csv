@@ -1,0 +1,2 @@
+﻿id,class_name,subject,teacher_name,day_of_week,start_time,end_time,meeting_url,reminder_minutes
+cls-sample01,Combined Maths Theory,Pure Mathematics,Mr. Perera,Saturday,08:00,11:00,https://zoom.us/j/1234567890,15

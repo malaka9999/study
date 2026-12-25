@@ -1,0 +1,471 @@
+"""Unit tests verifying SQLite schema, Sinhala UTF-8 BOM CSV workflow, backups, and sync queue."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from database.db import DatabaseManager
+from database.repositories import (
+    ClassRepository,
+    PaperRepository,
+    StudySessionRepository,
+    SubjectRepository,
+    SyncQueueRepository,
+    TaskRepository,
+)
+from services.backup_service import BackupService
+from services.csv_service import CsvService
+from services.notification_service import NotificationService
+
+
+class TestALStudyManagerCore(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.tmp.name) / "test.db"
+        self.db = DatabaseManager(self.db_path)
+        self.subjects = SubjectRepository(self.db)
+        self.tasks = TaskRepository(self.db)
+        self.sessions = StudySessionRepository(self.db)
+        self.classes = ClassRepository(self.db)
+        self.papers = PaperRepository(self.db)
+        self.csv = CsvService(self.db)
+        self.sync_queue = SyncQueueRepository(self.db)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_default_subjects_seeded(self) -> None:
+        names = [s["name"] for s in self.subjects.list_all()]
+        self.assertEqual(names, ["Pure Mathematics", "Applied Mathematics", "Physics", "ICT"])
+
+    def test_sinhala_csv_export_preview_and_update_workflow(self) -> None:
+        t = self.tasks.upsert(
+            {
+                "id": "task-si-01",
+                "title": "විභාග ප්‍රශ්න පත්‍රය 2024",
+                "subject_id": "subj-pure-math",
+                "task_date": "2026-12-25",
+                "priority": "High",
+                "description": "Integration & differentiation revision",
+            }
+        )
+        export_path = Path(self.tmp.name) / "tasks.csv"
+        exported = self.csv.export_data("daily_tasks", export_path)
+        self.assertEqual(exported, 1)
+
+        # Verify UTF-8 BOM signature
+        raw_bytes = export_path.read_bytes()
+        self.assertTrue(raw_bytes.startswith(b"\xef\xbb\xbf"))
+
+        # Edit existing row + add new row + add invalid row
+        text = raw_bytes.decode("utf-8-sig")
+        modified = (
+            text.replace("Integration & differentiation revision", "Updated Sinhala සටහන")
+            + "task-new-02,Physics MCQ Set,Physics,2026-12-26,Medium,0,Mechanics,09:00\n"
+            + "task-bad,,Physics,not-a-date,Urgent,0,Invalid row,99:99\n"
+        )
+        export_path.write_text(modified, encoding="utf-8-sig")
+
+        preview = self.csv.preview_import("daily_tasks", export_path)
+        self.assertEqual(preview.error_count, 1)
+        self.assertEqual(preview.valid_count, 2)
+
+        # Add-only mode must skip existing ID
+        summary_add = self.csv.apply_import(preview, mode="add_only")
+        self.assertEqual(summary_add.inserted, 1)
+        self.assertEqual(summary_add.skipped_duplicates, 1)
+        self.assertEqual(self.tasks.get_by_id(t["id"])["description"], "Integration & differentiation revision")
+
+        # Update mode must update existing ID without deleting unrelated task-new-02
+        summary_upd = self.csv.apply_import(preview, mode="update")
+        self.assertEqual(summary_upd.updated, 1)
+        self.assertEqual(self.tasks.get_by_id(t["id"])["description"], "Updated Sinhala සටහන")
+        self.assertIsNotNone(self.tasks.get_by_id("task-new-02"))
+
+    def test_weekly_tracker_and_interrupted_recovery(self) -> None:
+        s1 = self.sessions.start_session("subj-pure-math")
+        self.sessions.checkpoint_session(s1["id"], 3600, "active")
+        recovered = self.sessions.recover_interrupted_sessions()
+        self.assertEqual(recovered, 1)
+        summary = self.sessions.get_weekly_summary()
+        self.assertEqual(summary["total_seconds"], 3600)
+        self.assertEqual(summary["by_subject"]["Pure Mathematics"], 3600)
+
+    def test_backup_restore_and_sync_queue(self) -> None:
+        self.papers.upsert(
+            {
+                "id": "pap-2022-p1",
+                "category": "past",
+                "subject_id": "subj-ict",
+                "paper_name": "A/L ICT Past Paper",
+                "year": 2022,
+                "paper_number": "Paper I",
+                "status": "Completed",
+                "marks_obtained": 86,
+            }
+        )
+        self.assertGreater(self.sync_queue.count_pending(), 0)
+        backup_svc = BackupService(self.db)
+        backup_file = backup_svc.create_backup(Path(self.tmp.name) / "backups")
+        self.assertTrue(backup_file.exists())
+
+        self.papers.delete("pap-2022-p1")
+        self.assertIsNone(self.papers.get_by_id("pap-2022-p1"))
+
+        backup_svc.restore_backup(backup_file)
+        self.assertIsNotNone(self.papers.get_by_id("pap-2022-p1"))
+
+    def test_local_notifications_dispatch(self) -> None:
+        self.tasks.upsert(
+            {
+                "title": "Revision Drill",
+                "task_date": "2026-12-25",
+                "reminder_time": "14:00",
+            }
+        )
+        fired: list[tuple[str, str]] = []
+        svc = NotificationService(self.db, lambda t, m: fired.append((t, m)))
+        count = svc.check_and_dispatch(datetime(2026, 12, 25, 14, 0, 0))
+        self.assertEqual(count, 1)
+        self.assertEqual(len(fired), 1)
+        # Second call within the same minute must not duplicate notification
+        self.assertEqual(svc.check_and_dispatch(datetime(2026, 12, 25, 14, 0, 30)), 0)
+
+    def test_quick_task_templates_one_click_add(self) -> None:
+        from database.repositories import TaskTemplateRepository
+
+        tpl_repo = TaskTemplateRepository(self.db)
+        templates = tpl_repo.list_all()
+        self.assertGreaterEqual(len(templates), 4)
+        created = tpl_repo.add_to_today(templates[0]["id"], self.tasks, target_date="2026-12-25")
+        self.assertEqual(created["title"], templates[0]["title"])
+        self.assertEqual(created["task_date"], "2026-12-25")
+
+    def test_pdf_folder_scanner_detects_and_flags_ambiguous(self) -> None:
+        from services.pdf_service import scan_pdf_folder
+
+        root = Path(self.tmp.name) / "papers_scan"
+        (root / "Past Papers" / "Physics").mkdir(parents=True)
+        (root / "Teacher Papers" / "ICT").mkdir(parents=True)
+        (root / "Misc").mkdir(parents=True)
+
+        (root / "Past Papers" / "Physics" / "AL_Physics_2023_Paper_1.pdf").write_bytes(b"%PDF")
+        (root / "Teacher Papers" / "ICT" / "Mock_SQL_Paper.pdf").write_bytes(b"%PDF")
+        (root / "Misc" / "scan_001.pdf").write_bytes(b"%PDF")
+
+        found = scan_pdf_folder(root, self.subjects.list_all())
+        self.assertEqual(len(found), 3)
+
+        by_name = {Path(item.relative_path).name: item for item in found}
+        phy = by_name["AL_Physics_2023_Paper_1.pdf"]
+        self.assertFalse(phy.is_ambiguous)
+        self.assertEqual(phy.category, "past")
+        self.assertEqual(phy.subject_name, "Physics")
+        self.assertEqual(phy.year, 2023)
+        self.assertEqual(phy.paper_number, "Paper I")
+
+        ict = by_name["Mock_SQL_Paper.pdf"]
+        self.assertFalse(ict.is_ambiguous)
+        self.assertEqual(ict.category, "teacher")
+        self.assertEqual(ict.subject_name, "ICT")
+
+        misc = by_name["scan_001.pdf"]
+        self.assertTrue(misc.is_ambiguous)
+
+    def test_v1_to_v2_migration_preserves_data_and_creates_backup(self) -> None:
+        import sqlite3
+
+        old_db = Path(self.tmp.name) / "legacy_v1.db"
+        conn = sqlite3.connect(str(old_db))
+        conn.executescript(
+            """
+            CREATE TABLE subjects (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, parent_group TEXT DEFAULT '', color_hex TEXT DEFAULT '#2563EB', sort_order INTEGER DEFAULT 0, is_active INTEGER DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+            CREATE TABLE tasks (id TEXT PRIMARY KEY, subject_id TEXT, title TEXT NOT NULL, description TEXT DEFAULT '', task_date TEXT NOT NULL, priority TEXT DEFAULT 'Medium', is_completed INTEGER DEFAULT 0, completed_at TEXT, reminder_time TEXT DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+            CREATE TABLE classes (id TEXT PRIMARY KEY, class_name TEXT NOT NULL, subject_id TEXT, teacher_name TEXT DEFAULT '', day_of_week TEXT NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL, meeting_url TEXT DEFAULT '', reminder_minutes INTEGER DEFAULT 15, is_active INTEGER DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+            CREATE TABLE timetable (id TEXT PRIMARY KEY, day_of_week TEXT NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL, subject_id TEXT, title TEXT NOT NULL, notes TEXT DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+            CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+            INSERT INTO subjects VALUES ('s1', 'Pure Mathematics', 'Combined Mathematics', '#2563EB', 1, 1, '2026-01-01', '2026-01-01');
+            INSERT INTO tasks VALUES ('t1', 's1', 'Legacy Task', 'Keep me', '2026-02-01', 'High', 0, NULL, '', '2026-01-01', '2026-01-01');
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        migrated = DatabaseManager(old_db)
+        self.assertIsNotNone(migrated.last_migration_backup)
+        self.assertTrue(migrated.last_migration_backup.exists())
+
+        task = TaskRepository(migrated).get_by_id("t1")
+        self.assertIsNotNone(task)
+        self.assertEqual(task["title"], "Legacy Task")
+        self.assertIn("google_event_id", task)
+        self.assertIn("sync_status", task)
+
+    def test_calendar_crud_and_recurrence_materialization(self) -> None:
+        from database.repositories import CalendarEventRepository
+        from services.google_calendar_service import GoogleCalendarService
+
+        cal_repo = CalendarEventRepository(self.db)
+        ev = cal_repo.upsert(
+            {
+                "title": "Physics Revision",
+                "event_type": "revision",
+                "subject_id": "subj-physics",
+                "event_date": "2026-12-26",
+                "start_time": "16:00",
+                "end_time": "18:00",
+                "reminder_minutes": 30,
+            }
+        )
+        self.assertEqual(ev["reminder_minutes"], 30)
+        cal_repo.upsert({**ev, "title": "Physics Mechanics Revision"})
+        self.assertEqual(cal_repo.get_by_id(ev["id"])["title"], "Physics Mechanics Revision")
+
+        self.classes.upsert(
+            {
+                "id": "cls-sat-01",
+                "class_name": "Combined Maths Theory",
+                "subject_id": "subj-pure-math",
+                "day_of_week": "Saturday",
+                "start_time": "08:00",
+                "end_time": "11:00",
+                "meeting_url": "https://zoom.us/j/12345",
+                "reminder_minutes": 15,
+            }
+        )
+        gsvc = GoogleCalendarService(
+            self.db,
+            credentials_path=Path(self.tmp.name) / "creds.json",
+            token_path=Path(self.tmp.name) / "token.json",
+        )
+        gsvc.materialize_recurring_schedule_events()
+        gsvc.materialize_recurring_schedule_events()  # Must not duplicate!
+        all_events = cal_repo.list_all()
+        cls_events = [e for e in all_events if e["source_kind"] == "class"]
+        self.assertEqual(len(cls_events), 1)
+        self.assertIn("BYDAY=SA", cls_events[0]["recurrence_rule"])
+
+    def test_google_sync_deduplication_offline_queue_and_errors(self) -> None:
+        from database.repositories import CalendarEventRepository, GoogleSyncQueueRepository
+        from services.google_calendar_service import GoogleCalendarError, GoogleCalendarService
+
+        class FakeExec:
+            def __init__(self, fn):
+                self._fn = fn
+
+            def execute(self):
+                return self._fn()
+
+        class FakeEventsResource:
+            def __init__(self):
+                self.store: dict[str, dict] = {}
+                self.next_id = 1
+                self.fail_status: int | None = None
+
+            def _maybe_fail(self):
+                if self.fail_status is not None:
+                    err = Exception(f"HTTP {self.fail_status}")
+                    err.resp = type("Resp", (), {"status": self.fail_status})()
+                    raise err
+
+            def list(self, calendarId, privateExtendedProperty=None, showDeleted=False, maxResults=5):  # noqa: N803
+                def run():
+                    self._maybe_fail()
+                    items = []
+                    if privateExtendedProperty and "=" in privateExtendedProperty:
+                        k, v = privateExtendedProperty.split("=", 1)
+                        for item in self.store.values():
+                            if item.get("extendedProperties", {}).get("private", {}).get(k) == v:
+                                items.append(item)
+                    return {"items": items}
+
+                return FakeExec(run)
+
+            def insert(self, calendarId, body):  # noqa: N803
+                def run():
+                    self._maybe_fail()
+                    gid = f"g-{self.next_id}"
+                    self.next_id += 1
+                    rec = {**body, "id": gid, "status": "confirmed"}
+                    self.store[gid] = rec
+                    return rec
+
+                return FakeExec(run)
+
+            def patch(self, calendarId, eventId, body):  # noqa: N803
+                def run():
+                    self._maybe_fail()
+                    rec = {**body, "id": eventId, "status": "confirmed"}
+                    self.store[eventId] = rec
+                    return rec
+
+                return FakeExec(run)
+
+            def delete(self, calendarId, eventId):  # noqa: N803
+                def run():
+                    self._maybe_fail()
+                    self.store.pop(eventId, None)
+                    return {}
+
+                return FakeExec(run)
+
+        fake_events = FakeEventsResource()
+        fake_service = type("FakeService", (), {"events": lambda _self: fake_events})()
+
+        cal_repo = CalendarEventRepository(self.db)
+        queue_repo = GoogleSyncQueueRepository(self.db)
+        gsvc = GoogleCalendarService(
+            self.db,
+            credentials_path=Path(self.tmp.name) / "creds.json",
+            token_path=Path(self.tmp.name) / "token.json",
+        )
+        # Verify missing credentials raises clean error (never fakes connection!)
+        with self.assertRaises(GoogleCalendarError):
+            gsvc.import_credentials_file(Path(self.tmp.name) / "missing.json")
+        self.assertFalse(gsvc.is_connected())
+
+        ev = cal_repo.upsert(
+            {
+                "id": "evt-sync-01",
+                "title": "ICT Revision",
+                "event_type": "revision",
+                "subject_id": "subj-ict",
+                "event_date": "2026-12-27",
+                "start_time": "18:00",
+                "end_time": "19:30",
+                "meeting_url": "https://meet.google.com/abc",
+                "reminder_minutes": 10,
+            }
+        )
+        gsvc.queue_event_upsert(ev)
+        self.assertEqual(queue_repo.count_pending(), 1)
+
+        # Inject fake transport and sync once
+        gsvc._service_override = fake_service
+        res1 = gsvc.sync_pending()
+        self.assertEqual(res1["synced"], 1)
+        self.assertEqual(len(fake_events.store), 1)
+        self.assertEqual(fake_events.store["g-1"]["reminders"]["overrides"][0]["minutes"], 10)
+
+        # Edit and re-sync — must PATCH existing event (NO duplicate!)
+        updated = cal_repo.upsert({**ev, "title": "ICT SQL Revision", "google_event_id": ""})
+        gsvc.queue_event_upsert(updated)
+        res2 = gsvc.sync_pending()
+        self.assertEqual(res2["synced"], 1)
+        self.assertEqual(len(fake_events.store), 1)
+        self.assertIn("ICT SQL Revision", fake_events.store["g-1"]["summary"])
+
+        # Simulate 401 token revoked
+        ev2 = cal_repo.upsert(
+            {
+                "id": "evt-sync-02",
+                "title": "Applied Maths",
+                "event_type": "study",
+                "event_date": "2026-12-28",
+                "start_time": "08:00",
+                "end_time": "09:00",
+            }
+        )
+        gsvc.queue_event_upsert(ev2)
+        fake_events.fail_status = 401
+        res_401 = gsvc.sync_pending()
+        self.assertTrue(res_401["needs_reauth"])
+        self.assertEqual(res_401["failed"], 1)
+        # Local record must still exist intact!
+        self.assertIsNotNone(cal_repo.get_by_id("evt-sync-02"))
+
+        # Delete event after clearing failure
+        fake_events.fail_status = None
+        synced_ev = cal_repo.get_by_id("evt-sync-01")
+        gsvc.queue_event_delete(synced_ev)
+        cal_repo.delete("evt-sync-01")
+        res_del = gsvc.sync_pending()
+        self.assertGreaterEqual(res_del["synced"], 1)
+        self.assertNotIn("g-1", fake_events.store)
+
+    def test_translations_and_packaging_config(self) -> None:
+        from i18n.translations import TRANSLATIONS
+
+        required_keys = {
+            "nav_dashboard",
+            "nav_calendar",
+            "nav_tasks",
+            "nav_tracker",
+            "nav_classes",
+            "nav_papers",
+            "nav_settings",
+            "google_calendar",
+            "connect_google",
+            "disconnect_google",
+            "sync_now",
+            "this_week",
+        }
+        for lang in ("en", "si"):
+            self.assertTrue(required_keys.issubset(set(TRANSLATIONS[lang].keys())))
+            for k in required_keys:
+                self.assertTrue(bool(TRANSLATIONS[lang][k].strip()))
+
+        req_txt = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+        self.assertIn("google-api-python-client", req_txt)
+        self.assertIn("google-auth-oauthlib", req_txt)
+
+        spec_txt = (ROOT / "build_exe.spec").read_text(encoding="utf-8")
+        self.assertIn("googleapiclient.discovery", spec_txt)
+        self.assertIn('"assets"', spec_txt)
+        self.assertIn("icon.ico", spec_txt)
+        self.assertNotIn('("token.json"', spec_txt)
+        self.assertNotIn('("credentials.json"', spec_txt)
+
+    def test_dark_theme_icon_and_installer_artifacts(self) -> None:
+        from config import DARK_PALETTE, LIGHT_PALETTE, get_palette
+        from database.repositories import SettingsRepository
+        from i18n.translations import TRANSLATIONS
+
+        # Theme persistence in SQLite
+        settings = SettingsRepository(self.db)
+        self.assertEqual(settings.get("theme"), "light")
+        settings.set("theme", "dark")
+        self.assertEqual(settings.get("theme"), "dark")
+
+        # Matching palette keys and distinct dark background
+        self.assertEqual(set(LIGHT_PALETTE.keys()), set(DARK_PALETTE.keys()))
+        self.assertNotEqual(get_palette("light")["bg_main"], get_palette("dark")["bg_main"])
+
+        # Translations include theme labels
+        for lang in ("en", "si"):
+            for k in ("theme", "theme_light", "theme_dark"):
+                self.assertIn(k, TRANSLATIONS[lang])
+                self.assertTrue(bool(TRANSLATIONS[lang][k].strip()))
+
+        # Valid Windows ICO header and PNG header
+        ico = (ROOT / "assets" / "icon.ico").read_bytes()
+        png = (ROOT / "assets" / "icon.png").read_bytes()
+        self.assertEqual(ico[:4], b"\x00\x00\x01\x00")
+        self.assertGreater(len(ico), 1000)
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+
+        # Inno Setup installer script checks
+        iss = (ROOT / "installer" / "ALStudyManager.iss").read_text(encoding="utf-8")
+        self.assertIn("OutputBaseFilename=ALStudyManager-Setup-{#MyAppVersion}", iss)
+        self.assertIn("{autodesktop}", iss)
+        self.assertIn("{autoprograms}", iss)
+        self.assertIn("icon.ico", iss)
+
+        # GitHub Actions Windows build workflow checks
+        wf = (ROOT / ".github" / "workflows" / "build-windows-installer.yml").read_text(encoding="utf-8")
+        self.assertIn("windows-latest", wf)
+        self.assertIn("pyinstaller --clean --noconfirm build_exe.spec", wf)
+        self.assertIn("--smoke-test", wf)
+        self.assertIn("ALStudyManager.iss", wf)
+
+
+if __name__ == "__main__":
+    unittest.main()

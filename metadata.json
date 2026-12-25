@@ -1,0 +1,6 @@
+{
+  "name": "A/L Study Manager",
+  "description": "Offline Windows desktop study manager built with Python 3.11+, PySide6, SQLite, and UTF-8 BOM CSV import/export, with Sinhala and English support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

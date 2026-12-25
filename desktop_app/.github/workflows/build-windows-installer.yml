@@ -1,0 +1,108 @@
+name: Build Windows Installer (EXE & Setup.exe)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+    tags: [ "v*" ]
+    paths:
+      - "**.py"
+      - "**.spec"
+      - "**.iss"
+      - "requirements.txt"
+      - "assets/**"
+      - "templates/**"
+      - ".github/workflows/build-windows-installer.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Build standalone Windows EXE with PyInstaller
+        run: pyinstaller --clean --noconfirm build_exe.spec
+
+      - name: Smoke test frozen Windows EXE
+        shell: pwsh
+        run: |
+          $report = Join-Path (Get-Location) "smoke_report.json"
+          $proc = Start-Process -FilePath ".\dist\ALStudyManager\ALStudyManager.exe" -ArgumentList @("--smoke-test", "--smoke-test-out", $report) -Wait -PassThru
+          if (Test-Path $report) {
+            Write-Host (Get-Content $report -Raw)
+          }
+          if ($proc.ExitCode -ne 0) {
+            throw "Frozen EXE smoke test failed with exit code $($proc.ExitCode)"
+          }
+          Remove-Item $report -ErrorAction SilentlyContinue
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Compile Windows Installer (Setup.exe)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "dist_installer" | Out-Null
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { throw "ISCC.exe not found after installing Inno Setup 6" }
+          & $iscc "installer\ALStudyManager.iss"
+          Get-ChildItem -Path "dist_installer"
+
+      - name: Create portable Windows ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "dist_installer" | Out-Null
+          Compress-Archive -Path "dist\ALStudyManager\*" -DestinationPath "dist_installer\ALStudyManager-Windows-Portable-2.0.0.zip" -Force
+
+      - name: Upload Setup.exe Installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ALStudyManager-Windows-Installer
+          path: dist_installer\ALStudyManager-Setup-*.exe
+          if-no-files-found: error
+
+      - name: Upload Portable EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ALStudyManager-Windows-Portable
+          path: dist_installer\ALStudyManager-Windows-Portable-*.zip
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist_installer\ALStudyManager-Setup-*.exe
+            dist_installer\ALStudyManager-Windows-Portable-*.zip
+          generate_release_notes: true
