@@ -142,21 +142,21 @@ export function createInitialState(): AppStoreState {
         id: 'subj-applied-math',
         name: 'Applied Mathematics',
         parent_group: 'Combined Mathematics',
-        color_hex: '#1D4ED8',
+        color_hex: '#8B5CF6',
         sort_order: 2,
       },
       {
         id: 'subj-physics',
         name: 'Physics',
         parent_group: '',
-        color_hex: '#2563EB',
+        color_hex: '#14B8A6',
         sort_order: 3,
       },
       {
         id: 'subj-ict',
         name: 'ICT',
         parent_group: '',
-        color_hex: '#3B82F6',
+        color_hex: '#F59E0B',
         sort_order: 4,
       },
     ],
@@ -270,6 +270,10 @@ export function createInitialState(): AppStoreState {
         notes: 'Finish subnetting section',
       },
     ],
+    practice_questions: [],
+    daily_practice_items: [],
+    practice_history: [],
+    achievements: [],
     study_sessions: [
       {
         id: 'sess-demo-01',
@@ -352,10 +356,24 @@ export function createInitialState(): AppStoreState {
       google_auto_sync: true,
       default_reminder_minutes: 15,
       last_google_sync_at: '',
+      daily_question_target: 15,
+      daily_dist_pure: 3,
+      daily_dist_applied: 3,
+      daily_dist_physics: 5,
+      daily_dist_ict: 4,
+      weekly_question_goal: 90,
+      personal_best_daily: 0,
     },
     sync_queue: [],
   };
 }
+
+const LEGACY_SUBJECT_COLORS: Record<string, string> = {
+  'subj-pure-math': '#2563EB',
+  'subj-applied-math': '#8B5CF6',
+  'subj-physics': '#14B8A6',
+  'subj-ict': '#F59E0B',
+};
 
 export function loadStore(): AppStoreState {
   try {
@@ -363,8 +381,16 @@ export function loadStore(): AppStoreState {
     if (!raw) return createInitialState();
     const parsed = JSON.parse(raw) as Partial<AppStoreState>;
     const base = createInitialState();
+    const subjects = Array.isArray(parsed.subjects)
+      ? parsed.subjects.map((s) =>
+          s.id in LEGACY_SUBJECT_COLORS &&
+          ['#2563EB', '#1D4ED8', '#3B82F6', ''].includes(s.color_hex)
+            ? {...s, color_hex: LEGACY_SUBJECT_COLORS[s.id]}
+            : s,
+        )
+      : base.subjects;
     return {
-      subjects: Array.isArray(parsed.subjects) ? parsed.subjects : base.subjects,
+      subjects,
       tasks: Array.isArray(parsed.tasks) ? parsed.tasks : base.tasks,
       task_templates: Array.isArray(parsed.task_templates) ? parsed.task_templates : base.task_templates,
       classes: Array.isArray(parsed.classes) ? parsed.classes : base.classes,
@@ -372,6 +398,10 @@ export function loadStore(): AppStoreState {
       calendar_events: Array.isArray(parsed.calendar_events) ? parsed.calendar_events : base.calendar_events,
       calendar_sync_queue: Array.isArray(parsed.calendar_sync_queue) ? parsed.calendar_sync_queue : [],
       papers: Array.isArray(parsed.papers) ? parsed.papers : base.papers,
+      practice_questions: Array.isArray(parsed.practice_questions) ? parsed.practice_questions : [],
+      daily_practice_items: Array.isArray(parsed.daily_practice_items) ? parsed.daily_practice_items : [],
+      practice_history: Array.isArray(parsed.practice_history) ? parsed.practice_history : [],
+      achievements: Array.isArray(parsed.achievements) ? parsed.achievements : [],
       study_sessions: Array.isArray(parsed.study_sessions) ? parsed.study_sessions : base.study_sessions,
       settings: parsed.settings ? {...base.settings, ...parsed.settings} : base.settings,
       sync_queue: Array.isArray(parsed.sync_queue) ? parsed.sync_queue : [],

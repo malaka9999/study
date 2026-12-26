@@ -1,11 +1,8 @@
 import {useCallback, useEffect, useMemo, useState, type FormEvent} from 'react';
 import {
-  Bell,
   Calendar,
   CalendarClock,
-  CheckCircle2,
   CheckSquare,
-  ChevronRight,
   Clock,
   Code2,
   Download,
@@ -16,17 +13,18 @@ import {
   LayoutDashboard,
   Maximize2,
   Moon,
-  Play,
   Plus,
   Settings as SettingsIcon,
   Sun,
-  Timer,
+  Target,
   Trash2,
   Upload,
 } from 'lucide-react';
 import type {User} from 'firebase/auth';
 import {CalendarView} from './components/CalendarView';
 import {CsvManagerView} from './components/CsvManagerView';
+import {DailyPracticeView} from './components/DailyPracticeView';
+import {DashboardView} from './components/DashboardView';
 import {FullscreenTimer} from './components/FullscreenTimer';
 import {PapersView} from './components/PapersView';
 import {SettingsView} from './components/SettingsView';
@@ -431,83 +429,6 @@ export default function App() {
 
   const t = TRANSLATIONS[state.settings.language];
   const today = todayIso();
-  const todayWeekday = now.toLocaleDateString('en-US', {weekday: 'long'});
-
-  const todayTasks = useMemo(() => state.tasks.filter((item) => item.task_date === today), [state.tasks, today]);
-  const completedToday = todayTasks.filter((item) => item.is_completed).length;
-  const taskProgressPct = todayTasks.length > 0 ? Math.round((completedToday / todayTasks.length) * 100) : 0;
-
-  const todayClasses = useMemo(
-    () => state.classes.filter((c) => c.day_of_week === todayWeekday),
-    [state.classes, todayWeekday],
-  );
-
-  const todayCalendarEvents = useMemo(
-    () =>
-      state.calendar_events
-        .filter((e) => e.date === today)
-        .sort((a, b) => a.start_time.localeCompare(b.start_time)),
-    [state.calendar_events, today],
-  );
-
-  const upcomingReminders = useMemo(() => {
-    const items: Array<{id: string; time: string; title: string; subtitle: string; kind: string}> = [];
-    for (const ev of state.calendar_events) {
-      if (ev.date >= today && ev.reminder_minutes) {
-        items.push({
-          id: `rem-cal-${ev.id}`,
-          time: `${ev.date === today ? 'Today' : ev.date} · ${ev.start_time}`,
-          title: ev.title,
-          subtitle: `${ev.reminder_minutes} min before${ev.google_event_id ? ' · Google Calendar' : ' · Local'}`,
-          kind: ev.event_type,
-        });
-      }
-    }
-    for (const task of todayTasks) {
-      if (!task.is_completed && task.reminder_time) {
-        items.push({
-          id: `rem-task-${task.id}`,
-          time: `Today · ${task.reminder_time}`,
-          title: task.title,
-          subtitle: `${subjectName(task.subject_id)} · Task reminder`,
-          kind: 'task',
-        });
-      }
-    }
-    for (const cls of todayClasses) {
-      items.push({
-        id: `rem-cls-${cls.id}`,
-        time: `Today · ${cls.start_time}`,
-        title: cls.class_name,
-        subtitle: `${cls.reminder_minutes} min before · Online class`,
-        kind: 'class',
-      });
-    }
-    return items.slice(0, 5);
-  }, [state.calendar_events, today, todayTasks, todayClasses, subjectName]);
-
-  const miniCalendarDays = useMemo(() => {
-    const year = now.getFullYear();
-    const month = now.getMonth();
-    const first = new Date(year, month, 1);
-    const startOffset = (first.getDay() + 6) % 7;
-    const gridStart = new Date(first);
-    gridStart.setDate(first.getDate() - startOffset);
-    const eventDates = new Set(state.calendar_events.map((e) => e.date));
-
-    return Array.from({length: 35}, (_, i) => {
-      const d = new Date(gridStart);
-      d.setDate(gridStart.getDate() + i);
-      const iso = formatDateIso(d);
-      return {
-        iso,
-        num: d.getDate(),
-        inMonth: d.getMonth() === month,
-        isToday: iso === today,
-        hasEvent: eventDates.has(iso),
-      };
-    });
-  }, [now, state.calendar_events, today]);
 
   const weekSummary = useMemo(() => {
     const monday = getMonday(weekOffset);
@@ -534,28 +455,6 @@ export default function App() {
     }
     return {startIso, endIso, days, bySubject, byDay, total};
   }, [state.study_sessions, subjectName, weekOffset]);
-
-  const currentWeekStats = useMemo(() => {
-    const monday = getMonday(0);
-    const sunday = new Date(monday);
-    sunday.setDate(monday.getDate() + 6);
-    const startIso = formatDateIso(monday);
-    const endIso = formatDateIso(sunday);
-    const bySubject: Record<string, number> = {};
-    let totalSecs = 0;
-    for (const s of state.study_sessions) {
-      if (s.session_date >= startIso && s.session_date <= endIso) {
-        const name = subjectName(s.subject_id);
-        bySubject[name] = (bySubject[name] || 0) + s.duration_seconds;
-        totalSecs += s.duration_seconds;
-      }
-    }
-    return {
-      totalHours: totalSecs / 3600,
-      bySubject: Object.entries(bySubject).sort((a, b) => b[1] - a[1]),
-    };
-  }, [state.study_sessions, subjectName]);
-  const currentWeekHours = currentWeekStats.totalHours;
 
   const filteredTasks = useMemo(() => {
     return state.tasks
@@ -704,6 +603,7 @@ export default function App() {
   // Primary 6 navigation sections requested by user
   const primaryNavItems: {key: NavKey; label: string; icon: typeof LayoutDashboard}[] = [
     {key: 'dashboard', label: t.nav_dashboard, icon: LayoutDashboard},
+    {key: 'daily_practice', label: t.nav_daily_practice, icon: Target},
     {key: 'calendar', label: t.nav_calendar, icon: Calendar},
     {key: 'tasks', label: t.nav_tasks, icon: CheckSquare},
     {key: 'tracker', label: t.nav_tracker, icon: Clock},
@@ -844,370 +744,32 @@ export default function App() {
         {/* MAIN CONTENT AREA */}
         <main className="min-w-0 flex-1 overflow-y-auto bg-[#FFFFFF] p-5 sm:p-6 lg:p-7">
           <div className="mx-auto max-w-[1160px] space-y-5">
-            {/* ==================== DASHBOARD (3-COLUMN REFERENCE LAYOUT) ==================== */}
+            {/* ==================== DASHBOARD (ANALYTICS + GAMIFICATION) ==================== */}
             {nav === 'dashboard' && (
-              <div className="space-y-5">
-                {/* Clean Welcome Header matching Reference Screenshot */}
-                <div className="flex flex-wrap items-center justify-between gap-4 px-1 pt-1">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <h1 className="text-[28px] font-bold tracking-tight text-[#1E293B] leading-tight">
-                        {t.welcome_title}
-                      </h1>
-                      <span className="inline-flex items-center rounded-full border border-[#DBEAFE] bg-[#EFF6FF] px-3 py-0.5 text-xs font-semibold text-[#2563EB]">
-                        {isOnline ? (googleConnected ? 'Google Synced' : 'Active · Offline-Ready') : 'Offline Mode'}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-sm text-[#64748B]">
-                      {now.toLocaleDateString('en-US', {
-                        weekday: 'long',
-                        day: '2-digit',
-                        month: 'long',
-                        year: 'numeric',
-                      })}{' '}
-                      · {t.welcome_subtitle}
-                    </p>
-                  </div>
+              <DashboardView
+                state={state}
+                now={now}
+                daysRemaining={daysRemaining}
+                isOnline={isOnline}
+                googleConnected={googleConnected}
+                googleNeedsReconnect={googleNeedsReconnect}
+                googleStatusText={googleStatusText}
+                welcomeTitle={t.welcome_title}
+                welcomeSubtitle={t.welcome_subtitle}
+                onNavigate={setNav}
+                onOpenTimer={openQuickStudy}
+                onToggleTask={handleToggleTask}
+                onAddPreset={handleAddPresetTask}
+              />
+            )}
 
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <div className="rounded-full border border-[#DBEAFE] bg-[#F5F8FF] px-4 py-2 font-mono text-sm font-bold text-[#2563EB] tabular-nums">
-                      {now.toLocaleTimeString('en-GB', {hour12: false})}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => openQuickStudy(state.subjects[0]?.id ?? '', false)}
-                      className="inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-[#2563EB] px-4 py-2 text-sm font-semibold text-[#FFFFFF] transition-colors hover:bg-[#1D4ED8]"
-                    >
-                      <Timer className="h-4 w-4" />
-                      {t.open_timer}
-                    </button>
-                  </div>
-                </div>
-
-                {/* 3 Spacious Rounded Columns matching Reference Dashboard */}
-                <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-                  {/* COLUMN 1: Classes & Tasks for the Day + One-Click Presets */}
-                  <div className="flex flex-col gap-5 lg:col-span-4">
-                    <section className="flex h-full flex-col rounded-[22px] border border-[#DBEAFE] bg-[#FFFFFF] p-5 card-shadow">
-                      <div className="mb-3.5 flex items-center justify-between gap-2">
-                        <h2 className="text-base font-bold text-[#1E293B]">{t.today_classes} &amp; Tasks</h2>
-                        <button
-                          type="button"
-                          onClick={() => setNav('classes')}
-                          className="inline-flex items-center gap-1 rounded-full bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-semibold text-[#2563EB] hover:bg-[#DBEAFE]"
-                        >
-                          Schedule
-                        </button>
-                      </div>
-
-                      {/* Stacked Soft-Blue Cards (Classes) */}
-                      <div className="space-y-2.5">
-                        {(todayClasses.length > 0 ? todayClasses : state.classes.slice(0, 2)).map((cls) => (
-                          <div
-                            key={cls.id}
-                            className="rounded-2xl border border-[#DBEAFE] bg-[#F5F8FF] p-3.5"
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <p className="truncate text-sm font-bold text-[#1E293B]">{cls.class_name}</p>
-                              <span className="shrink-0 font-mono text-[10px] font-semibold text-[#2563EB] tabular-nums">
-                                {cls.start_time}
-                              </span>
-                            </div>
-                            <p className="mt-1 text-xs text-[#64748B]">
-                              {cls.day_of_week} · {cls.start_time}–{cls.end_time}
-                              {cls.teacher_name ? ` · ${cls.teacher_name}` : ''}
-                            </p>
-                            {cls.meeting_url && (
-                              <a
-                                href={cls.meeting_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="mt-2 inline-flex items-center gap-1 rounded-full bg-[#2563EB] px-3 py-1 text-[11px] font-semibold text-[#FFFFFF] hover:bg-[#1D4ED8]"
-                              >
-                                Join <ExternalLink className="h-3 w-3" />
-                              </a>
-                            )}
-                          </div>
-                        ))}
-                        {state.classes.length === 0 && (
-                          <div className="rounded-2xl border border-[#DBEAFE] bg-[#F5F8FF] p-3.5 text-xs text-[#64748B]">
-                            No classes scheduled yet. Add weekly classes in Class Timetable.
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Today's Tasks */}
-                      <div className="mt-5 flex-1 border-t border-[#EFF6FF] pt-4">
-                        <div className="mb-2.5 flex items-center justify-between">
-                          <h3 className="text-sm font-bold text-[#1E293B]">{t.today_tasks}</h3>
-                          <button
-                            type="button"
-                            onClick={() => setNav('tasks')}
-                            className="inline-flex items-center gap-0.5 text-xs font-semibold text-[#2563EB] hover:underline"
-                          >
-                            All <ChevronRight className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-
-                        {todayTasks.length === 0 ? (
-                          <p className="py-2 text-xs text-[#64748B]">
-                            No tasks for today yet. Tap a preset below to add one.
-                          </p>
-                        ) : (
-                          <ul className="space-y-2">
-                            {todayTasks.slice(0, 4).map((task) => (
-                              <li
-                                key={task.id}
-                                className="rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3 py-2.5"
-                              >
-                                <label className="flex cursor-pointer items-start gap-2.5">
-                                  <input
-                                    type="checkbox"
-                                    checked={task.is_completed}
-                                    onChange={() => handleToggleTask(task.id)}
-                                    className="mt-0.5 h-4 w-4 rounded border-[#DBEAFE] accent-[#2563EB]"
-                                  />
-                                  <span className="min-w-0">
-                                    <span
-                                      className={`block truncate text-xs font-semibold ${
-                                        task.is_completed ? 'text-[#64748B] line-through' : 'text-[#1E293B]'
-                                      }`}
-                                    >
-                                      {task.title}
-                                    </span>
-                                    <span className="mt-0.5 block truncate text-[10px] text-[#64748B]">
-                                      {subjectName(task.subject_id)} · {task.priority}
-                                      {task.reminder_time ? ` · ${task.reminder_time}` : ''}
-                                    </span>
-                                  </span>
-                                </label>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-
-                        <div className="mt-3.5 pt-3 border-t border-[#EFF6FF]">
-                          <p className="mb-2 text-[11px] font-semibold text-[#64748B]">One-Click Quick Tasks</p>
-                          <div className="flex flex-wrap gap-1.5">
-                            {state.task_templates.slice(0, 3).map((tpl) => (
-                              <button
-                                key={tpl.id}
-                                type="button"
-                                onClick={() => handleAddPresetTask(tpl.id)}
-                                className="rounded-full border border-[#DBEAFE] bg-[#F5F8FF] px-2.5 py-1 text-[11px] font-medium text-[#1E293B] transition-colors hover:border-[#2563EB] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
-                              >
-                                + {tpl.title}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                    </section>
-                  </div>
-
-                  {/* COLUMN 2: Quick Start Study + KPI Badges + My Calendar Month Grid */}
-                  <div className="flex flex-col gap-5 lg:col-span-4">
-                    <section className="rounded-[22px] border border-[#DBEAFE] bg-[#FFFFFF] p-5 card-shadow">
-                      <div className="mb-3 flex items-center justify-between">
-                        <h2 className="text-base font-bold text-[#1E293B]">{t.quick_study}</h2>
-                        <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#EFF6FF] text-[#2563EB]">
-                          <Play className="h-3.5 w-3.5" />
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-2.5">
-                        {state.subjects.slice(0, 4).map((subj) => (
-                          <button
-                            key={subj.id}
-                            type="button"
-                            onClick={() => openQuickStudy(subj.id, true)}
-                            className="flex flex-col justify-between rounded-2xl border border-[#DBEAFE] bg-[#F5F8FF] p-3 text-left transition-colors hover:border-[#2563EB] hover:bg-[#EFF6FF]"
-                          >
-                            <span className="truncate text-xs font-bold text-[#1E293B]">{subj.name}</span>
-                            <span className="mt-2 inline-flex w-fit items-center gap-1 rounded-full bg-[#2563EB] px-2.5 py-0.5 text-[10px] font-semibold text-[#FFFFFF]">
-                              <Play className="h-2.5 w-2.5" /> Start
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-
-                      {/* Compact 3-Badge Study Status Row */}
-                      <div className="mt-4 grid grid-cols-3 gap-2 border-t border-[#EFF6FF] pt-3.5">
-                        <div className="rounded-xl border border-[#DBEAFE] bg-[#F5F8FF] px-2.5 py-2 text-center">
-                          <p className="font-mono text-base font-bold text-[#2563EB] tabular-nums">{daysRemaining}</p>
-                          <p className="text-[10px] font-medium text-[#64748B]">Days Left</p>
-                        </div>
-                        <div className="rounded-xl border border-[#DBEAFE] bg-[#F5F8FF] px-2.5 py-2 text-center">
-                          <p className="font-mono text-base font-bold text-[#2563EB] tabular-nums">
-                            {currentWeekHours.toFixed(1)}h
-                          </p>
-                          <p className="text-[10px] font-medium text-[#64748B]">This Week</p>
-                        </div>
-                        <div className="rounded-xl border border-[#DBEAFE] bg-[#F5F8FF] px-2.5 py-2 text-center">
-                          <p className="font-mono text-base font-bold text-[#2563EB] tabular-nums">
-                            {completedToday}/{todayTasks.length}
-                          </p>
-                          <p className="text-[10px] font-medium text-[#64748B]">Tasks</p>
-                        </div>
-                      </div>
-                      <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[#EFF6FF]">
-                        <div
-                          className="h-full rounded-full bg-[#2563EB] transition-all"
-                          style={{width: `${taskProgressPct}%`}}
-                        />
-                      </div>
-                    </section>
-
-                    {/* My Calendar Month Card */}
-                    <section className="flex-1 rounded-[22px] border border-[#DBEAFE] bg-[#FFFFFF] p-5 card-shadow">
-                      <div className="mb-3 flex items-center justify-between">
-                        <h2 className="text-base font-bold text-[#1E293B]">My Calendar</h2>
-                        <button
-                          type="button"
-                          onClick={() => setNav('calendar')}
-                          className="inline-flex items-center gap-1 rounded-full bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-semibold text-[#2563EB] hover:bg-[#DBEAFE]"
-                        >
-                          Open <ChevronRight className="h-3 w-3" />
-                        </button>
-                      </div>
-                      <p className="mb-2 text-center text-xs font-bold text-[#2563EB]">
-                        {now.toLocaleDateString('en-US', {month: 'long', year: 'numeric'})}
-                      </p>
-                      <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-semibold text-[#64748B]">
-                        {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d, i) => (
-                          <div key={i} className="py-1">
-                            {d}
-                          </div>
-                        ))}
-                      </div>
-                      <div className="grid grid-cols-7 gap-1 text-center">
-                        {miniCalendarDays.map((day) => (
-                          <button
-                            key={day.iso}
-                            type="button"
-                            onClick={() => setNav('calendar')}
-                            className={`relative flex h-8 flex-col items-center justify-center rounded-lg text-xs font-semibold tabular-nums transition-colors ${
-                              day.isToday
-                                ? 'bg-[#2563EB] text-[#FFFFFF]'
-                                : day.hasEvent
-                                  ? 'bg-[#EFF6FF] text-[#2563EB] hover:bg-[#DBEAFE]'
-                                  : day.inMonth
-                                    ? 'text-[#1E293B] hover:bg-[#F5F8FF]'
-                                    : 'text-[#64748B]/45 hover:bg-[#F5F8FF]'
-                            }`}
-                          >
-                            <span>{day.num}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </section>
-                  </div>
-
-                  {/* COLUMN 3: Google Calendar Sync + Upcoming Reminders + Subject Summary */}
-                  <div className="flex flex-col gap-5 lg:col-span-4">
-                    <section className="flex h-full flex-col rounded-[22px] border border-[#DBEAFE] bg-[#FFFFFF] p-5 card-shadow">
-                      <div className="mb-3.5 flex items-center justify-between gap-2">
-                        <h2 className="text-base font-bold text-[#1E293B]">Reminders &amp; Sync</h2>
-                        <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#EFF6FF] text-[#2563EB]">
-                          <Bell className="h-3.5 w-3.5" />
-                        </span>
-                      </div>
-
-                      {/* Google Calendar Sync Status Box */}
-                      <div className="rounded-2xl border border-[#DBEAFE] bg-[#EAF2FF] p-4">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-[#1E293B]">Google Calendar</span>
-                          <span className="rounded-full bg-[#FFFFFF] px-2 py-0.5 text-[10px] font-semibold text-[#2563EB] border border-[#DBEAFE]">
-                            {googleConnected ? 'Connected' : googleNeedsReconnect ? 'Reconnect' : 'Local Mode'}
-                          </span>
-                        </div>
-                        <p className="mt-1.5 text-[11px] leading-relaxed text-[#64748B]">{googleStatusText}</p>
-                        <button
-                          type="button"
-                          onClick={() => setNav(googleConnected ? 'calendar' : 'settings')}
-                          className="mt-3 w-full rounded-full bg-[#2563EB] px-3 py-1.5 text-xs font-semibold text-[#FFFFFF] transition-colors hover:bg-[#1D4ED8]"
-                        >
-                          {googleConnected
-                            ? `Open Calendar (${state.calendar_sync_queue.length} queued)`
-                            : 'Connect Google Calendar'}
-                        </button>
-                      </div>
-
-                      {/* Upcoming Reminders List */}
-                      <div className="mt-4 flex-1">
-                        <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-[#64748B]">
-                          {t.upcoming_reminders}
-                        </h3>
-                        {upcomingReminders.length === 0 ? (
-                          <p className="rounded-xl border border-[#DBEAFE] bg-[#F5F8FF] p-3 text-xs text-[#64748B]">
-                            No upcoming reminders scheduled yet. Add an event in Calendar with a reminder.
-                          </p>
-                        ) : (
-                          <div className="space-y-2">
-                            {upcomingReminders.slice(0, 4).map((rem) => (
-                              <div
-                                key={rem.id}
-                                className="rounded-xl border border-[#DBEAFE] bg-[#F5F8FF] px-3 py-2.5"
-                              >
-                                <p className="font-mono text-[10px] font-semibold text-[#2563EB] tabular-nums">
-                                  {rem.time}
-                                </p>
-                                <p className="mt-0.5 truncate text-xs font-bold text-[#1E293B]">{rem.title}</p>
-                                <p className="truncate text-[10px] text-[#64748B]">{rem.subtitle}</p>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Subject-Wise Study Summary */}
-                      <div className="mt-4 border-t border-[#EFF6FF] pt-4">
-                        <div className="mb-2 flex items-center justify-between">
-                          <h3 className="text-xs font-bold uppercase tracking-wide text-[#64748B]">
-                            This Week by Subject
-                          </h3>
-                          <button
-                            type="button"
-                            onClick={() => setNav('tracker')}
-                            className="text-[11px] font-semibold text-[#2563EB] hover:underline"
-                          >
-                            Details
-                          </button>
-                        </div>
-                        {currentWeekStats.bySubject.length === 0 ? (
-                          <p className="text-xs text-[#64748B]">
-                            Start a focus session to build your weekly subject breakdown.
-                          </p>
-                        ) : (
-                          <div className="space-y-2">
-                            {currentWeekStats.bySubject.slice(0, 4).map(([name, secs]) => {
-                              const hrs = secs / 3600;
-                              const pct =
-                                currentWeekHours > 0 ? Math.min(100, Math.round((hrs / currentWeekHours) * 100)) : 0;
-                              return (
-                                <div key={name}>
-                                  <div className="mb-1 flex items-center justify-between text-xs">
-                                    <span className="truncate font-semibold text-[#1E293B]">{name}</span>
-                                    <span className="font-mono text-[11px] font-semibold text-[#2563EB] tabular-nums">
-                                      {hrs.toFixed(1)} h
-                                    </span>
-                                  </div>
-                                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#EFF6FF]">
-                                    <div
-                                      className="h-full rounded-full bg-[#2563EB]"
-                                      style={{width: `${pct}%`}}
-                                    />
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    </section>
-                  </div>
-                </div>
-              </div>
+            {/* ==================== DAILY QUESTION PRACTICE ==================== */}
+            {nav === 'daily_practice' && (
+              <DailyPracticeView
+                state={state}
+                onApplyState={setState}
+                onOpenPapers={() => setNav('papers')}
+              />
             )}
 
             {/* ==================== CALENDAR (IMAGE 2 INSPIRED) ==================== */}

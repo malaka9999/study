@@ -139,11 +139,34 @@ class PdfService:
         return str(dest)
 
     @staticmethod
+    def store_attachment(source_path: str | Path, kind: str = "pdf") -> str:
+        """Copy a question PDF or image attachment into local app storage."""
+        from config import QUESTION_ATTACHMENTS_DIR
+
+        src = Path(source_path)
+        if not src.exists():
+            raise FileNotFoundError(f"Attachment not found: {src}")
+        allowed = {".pdf"} if kind == "pdf" else {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+        if src.suffix.lower() not in allowed:
+            raise ValueError(f"Unsupported file type: {src.suffix}")
+        dest_dir = QUESTION_ATTACHMENTS_DIR / ("pdfs" if kind == "pdf" else "images")
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        safe_stem = "".join(ch for ch in src.stem if ch.isalnum() or ch in ("-", "_", " ")).strip()[:48]
+        dest = dest_dir / f"{safe_stem or 'question'}_{uuid.uuid4().hex[:6]}{src.suffix.lower()}"
+        shutil.copy2(src, dest)
+        return str(dest)
+
+    @staticmethod
     def open_pdf(pdf_path: str) -> None:
         """Open a locally stored PDF using the OS default viewer."""
-        path = Path(pdf_path)
-        if not pdf_path or not path.exists():
-            raise FileNotFoundError("Attached PDF file could not be found on disk.")
+        PdfService.open_file(pdf_path)
+
+    @staticmethod
+    def open_file(file_path: str) -> None:
+        """Open any locally stored PDF or image attachment with the OS default viewer."""
+        path = Path(file_path)
+        if not file_path or not path.exists():
+            raise FileNotFoundError("Attached file could not be found on disk.")
         if sys.platform.startswith("win"):
             os.startfile(str(path))  # type: ignore[attr-defined]
         elif sys.platform == "darwin":

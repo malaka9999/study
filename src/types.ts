@@ -3,6 +3,7 @@ export type AppTheme = 'light' | 'dark';
 
 export type NavKey =
   | 'dashboard'
+  | 'daily_practice'
   | 'calendar'
   | 'tasks'
   | 'tracker'
@@ -15,9 +16,12 @@ export type NavKey =
 export type TaskPriority = 'Low' | 'Medium' | 'High';
 export type PaperCategory = 'past' | 'teacher';
 export type PaperStatus = 'Not Started' | 'In Progress' | 'Completed';
+export type QuestionType = 'short' | 'mcq' | 'structured';
 export type CalendarEventType = 'class' | 'study' | 'revision' | 'other';
 export type CalendarSyncStatus = 'local' | 'synced' | 'pending' | 'error';
 export type CalendarViewMode = 'day' | 'week' | 'month';
+
+export const PAST_PAPER_YEARS: number[] = Array.from({length: 17}, (_, i) => 2010 + i);
 
 export const DAYS_OF_WEEK = [
   'Monday',
@@ -126,6 +130,53 @@ export interface PaperItem {
   notes: string;
 }
 
+export interface PracticeQuestion {
+  id: string;
+  subject_id: string;
+  year: number;
+  question_type: QuestionType;
+  question_number: number;
+  title: string;
+  question_text: string;
+  option_a: string;
+  option_b: string;
+  option_c: string;
+  option_d: string;
+  correct_answer: string;
+  explanation: string;
+  selected_answer: string;
+  pdf_name: string;
+  image_name: string;
+  is_completed: boolean;
+  completed_at: string | null;
+  notes: string;
+}
+
+export interface DailyPracticeItem {
+  id: string;
+  practice_date: string;
+  question_id: string;
+  subject_id: string;
+  sort_order: number;
+  is_completed: boolean;
+  completed_at: string | null;
+}
+
+export interface PracticeHistoryEntry {
+  id: string;
+  question_id: string;
+  subject_id: string;
+  year: number;
+  question_type: QuestionType;
+  event_date: string;
+  completed_at: string;
+}
+
+export interface AchievementUnlock {
+  id: string;
+  unlocked_at: string;
+}
+
 export interface StudySession {
   id: string;
   subject_id: string;
@@ -156,6 +207,13 @@ export interface AppSettings {
   google_auto_sync: boolean;
   default_reminder_minutes: number;
   last_google_sync_at: string;
+  daily_question_target: number;
+  daily_dist_pure: number;
+  daily_dist_applied: number;
+  daily_dist_physics: number;
+  daily_dist_ict: number;
+  weekly_question_goal: number;
+  personal_best_daily: number;
 }
 
 export interface SyncQueueEntry {
@@ -175,6 +233,10 @@ export interface AppStoreState {
   calendar_events: CalendarEvent[];
   calendar_sync_queue: CalendarSyncQueueEntry[];
   papers: PaperItem[];
+  practice_questions: PracticeQuestion[];
+  daily_practice_items: DailyPracticeItem[];
+  practice_history: PracticeHistoryEntry[];
+  achievements: AchievementUnlock[];
   study_sessions: StudySession[];
   settings: AppSettings;
   sync_queue: SyncQueueEntry[];

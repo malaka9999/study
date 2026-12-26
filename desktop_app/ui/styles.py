@@ -437,6 +437,65 @@ QScrollBar::handle:horizontal {{
     border-radius: 4px;
     min-width: 24px;
 }}
+
+QFrame#statCard {{
+    background-color: {p["card"]};
+    border: 1px solid {p["border"]};
+    border-radius: 18px;
+}}
+
+QFrame#statCard:hover {{
+    border: 1px solid {p["primary"]};
+}}
+
+QFrame#questionCard {{
+    background-color: {p["card"]};
+    border: 1px solid {p["border"]};
+    border-radius: 16px;
+}}
+
+QFrame#questionCard:hover {{
+    border: 1px solid {p["primary"]};
+}}
+
+QFrame#badgeCard {{
+    background-color: {p["soft_card"]};
+    border: 1px solid {p["border"]};
+    border-radius: 14px;
+}}
+
+QLabel#statValue {{
+    font-size: 28px;
+    font-weight: 700;
+    color: {p["text_main"]};
+}}
+
+QLabel#statTitle {{
+    font-size: 12px;
+    font-weight: 600;
+    color: {p["text_muted"]};
+}}
+
+QPushButton#mcqOption {{
+    background-color: {p["soft_card"]};
+    color: {p["text_main"]};
+    border: 1px solid {p["border"]};
+    border-radius: 10px;
+    padding: 5px 12px;
+    font-weight: 600;
+    min-width: 38px;
+}}
+
+QPushButton#mcqOption:hover {{
+    border: 1px solid {p["primary"]};
+    background-color: {p["light_blue"]};
+}}
+
+QPushButton#mcqOption[selected="true"] {{
+    background-color: {p["primary"]};
+    color: #FFFFFF;
+    border: 1px solid {p["primary"]};
+}}
 """
 
 

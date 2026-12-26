@@ -687,6 +687,143 @@ class TestALStudyManagerCore(unittest.TestCase):
         self.assertIn("SHA256SUMS.txt", wf)
         self.assertIn("RELEASE_NOTES.md", wf)
 
+    def test_v3_practice_questions_daily_checklist_gamification_and_analytics(self) -> None:
+        from datetime import date, timedelta
+        from config import DEFAULT_SLOT_COUNTS, PAST_PAPER_YEARS, get_subject_visual
+        from database.repositories import AnalyticsRepository, DailyPracticeRepository, QuestionRepository
+        from services.gamification_service import GamificationService, compute_streaks
+
+        # Verify subject-wise colors distinct across all 4 subjects
+        colors = {
+            get_subject_visual(sid)["color"]
+            for sid in ("subj-pure-math", "subj-applied-math", "subj-physics", "subj-ict")
+        }
+        self.assertEqual(len(colors), 4)
+        self.assertEqual(PAST_PAPER_YEARS[0], 2010)
+        self.assertEqual(PAST_PAPER_YEARS[-1], 2026)
+
+        q_repo = QuestionRepository(self.db)
+        d_repo = DailyPracticeRepository(self.db)
+        a_repo = AnalyticsRepository(self.db)
+        gam = GamificationService(self.db)
+
+        # Ensure year slots: Pure 10 short, Applied 10 short, Physics 50 MCQ, ICT 50 MCQ
+        self.assertEqual(q_repo.ensure_year_slots("subj-pure-math", 2024, "short", DEFAULT_SLOT_COUNTS[("subj-pure-math", "short")]), 10)
+        self.assertEqual(q_repo.ensure_year_slots("subj-pure-math", 2023, "short", 10), 10)
+        self.assertEqual(q_repo.ensure_year_slots("subj-applied-math", 2024, "short", 10), 10)
+        self.assertEqual(q_repo.ensure_year_slots("subj-physics", 2024, "mcq", 50), 50)
+        self.assertEqual(q_repo.ensure_year_slots("subj-ict", 2024, "mcq", 50), 50)
+        # Re-initializing must not create duplicates
+        self.assertEqual(q_repo.ensure_year_slots("subj-pure-math", 2024, "short", 10), 0)
+
+        # Verify slots are blank (zero fake exam questions)
+        pure_2024 = q_repo.list_questions(subject_id="subj-pure-math", year=2024, question_type="short")
+        self.assertEqual(len(pure_2024), 10)
+        self.assertEqual(pure_2024[0]["question_text"], "")
+
+        # Smart daily checklist defaults to 15 (3 Pure, 3 Applied, 5 Physics, 4 ICT)
+        self.assertEqual(d_repo.get_target(), 15)
+        self.assertEqual(sum(d_repo.get_distribution().values()), 15)
+        today = date.today().isoformat()
+        added = d_repo.generate_smart_checklist(today)
+        self.assertEqual(added, 15)
+        # Generating again must not duplicate items already queued for the same day
+        self.assertEqual(d_repo.generate_smart_checklist(today), 0)
+
+        items = d_repo.list_for_date(today)
+        self.assertEqual(len(items), 15)
+        # Pure Maths picks across both 2024 and 2023 (round-robin!)
+        pure_years = {i["year"] for i in items if i["subject_id"] == "subj-pure-math"}
+        self.assertEqual(pure_years, {2024, 2023})
+
+        # Complete 10 questions and verify real streak + "First 10 Questions" badge unlock ONLY
+        for it in items[:10]:
+            d_repo.set_item_completed(it["item_id"], True)
+        # Uncheck one and re-check to ensure toggle works cleanly
+        d_repo.set_item_completed(items[0]["item_id"], False)
+        self.assertEqual(q_repo.count_summary()["completed"], 9)
+        d_repo.set_item_completed(items[0]["item_id"], True)
+        self.assertEqual(q_repo.count_summary()["completed"], 10)
+
+        # MCQ choice selection persists
+        phy_item = next(i for i in items if i["subject_id"] == "subj-physics")
+        q_repo.set_selected_answer(phy_item["id"], "c")
+        self.assertEqual(q_repo.get_by_id(phy_item["id"])["selected_answer"], "C")
+
+        # Analytics returns real data for all 6 charts
+        metrics = a_repo.get_dashboard_metrics()
+        self.assertEqual(metrics["total_questions"], 130)
+        self.assertEqual(metrics["completed_questions"], 10)
+        self.assertEqual(len(metrics["weekly_activity"]), 7)
+        self.assertEqual(len(metrics["monthly_progress"]), 30)
+        self.assertEqual(len(metrics["yearly_progress"]), 17)  # 2010..2026 inclusive
+        self.assertEqual(len(metrics["study_time_daily"]), 7)
+        self.assertEqual(len(metrics["study_time_weekly"]), 6)
+        self.assertEqual(len(metrics["study_time_monthly"]), 6)
+
+        res = gam.evaluate(metrics)
+        self.assertEqual(res["current_streak"], 1)
+        by_id = {b["id"]: b for b in res["badges"]}
+        self.assertTrue(by_id["first_10"]["unlocked"])
+        self.assertFalse(by_id["completed_50"]["unlocked"])
+        self.assertFalse(by_id["streak_7"]["unlocked"])
+
+        # Pure streak calculation test
+        d0 = date(2026, 12, 25)
+        s_dates = {(d0 - timedelta(days=k)).isoformat() for k in range(7)}
+        cur_s, best_s = compute_streaks(s_dates, reference_date=d0)
+        self.assertEqual((cur_s, best_s), (7, 7))
+
+        # Practice questions CSV export/import deduplication by composite key
+        csv_path = Path(self.tmp.name) / "pq.csv"
+        self.csv.write_sample_template("practice_questions", csv_path)
+        prev = self.csv.preview_import("practice_questions", csv_path)
+        self.assertEqual(prev.error_count, 0)
+        self.assertEqual(prev.rows[0].action, "update")  # matches Physics 2024 MCQ #1 slot!
+        summary = self.csv.apply_import(prev, mode="update")
+        self.assertEqual(summary.updated, 1)
+        self.assertEqual(q_repo.count_summary()["total"], 130)  # no duplicate created!
+
+        # PaperRepository year filter
+        self.papers.upsert({"category": "past", "subject_id": "subj-physics", "paper_name": "P2020", "year": 2020})
+        self.papers.upsert({"category": "past", "subject_id": "subj-physics", "paper_name": "P2024", "year": 2024})
+        self.assertEqual(len(self.papers.list_papers("past", year=2024)), 1)
+        self.assertEqual(len(self.papers.list_papers("past", year=2020)), 1)
+
+        # Canonical slot counts: MCQ=50, Structured=4 (Physics & ICT only), Short=10 (Pure & Applied)
+        from config import QUESTION_TYPES_BY_SUBJECT, get_slot_count
+        self.assertEqual([k for k, _ in QUESTION_TYPES_BY_SUBJECT["subj-pure-math"]], ["short"])
+        self.assertEqual([k for k, _ in QUESTION_TYPES_BY_SUBJECT["subj-applied-math"]], ["short"])
+        self.assertEqual([k for k, _ in QUESTION_TYPES_BY_SUBJECT["subj-physics"]], ["mcq", "structured"])
+        self.assertEqual([k for k, _ in QUESTION_TYPES_BY_SUBJECT["subj-ict"]], ["mcq", "structured"])
+        self.assertEqual(get_slot_count("subj-physics", "mcq"), 50)
+        self.assertEqual(get_slot_count("subj-ict", "mcq"), 50)
+        self.assertEqual(get_slot_count("subj-pure-math", "short"), 10)
+        self.assertEqual(get_slot_count("subj-applied-math", "short"), 10)
+        self.assertEqual(get_slot_count("subj-physics", "structured"), 4)
+        self.assertEqual(get_slot_count("subj-ict", "structured"), 4)
+
+        # Instant one-click box toggle (auto-creates slot if missing) + year summary map
+        q_repo.toggle_number_slot("subj-physics", 2022, "structured", 2, True, event_date=today)
+        ysum = q_repo.get_year_summary_map("subj-physics", "structured")
+        self.assertEqual(ysum[2022], (1, 4))
+
+        # Bulk tick & clear on 2021 Structured (4 boxes)
+        q_repo.bulk_set_completed("subj-ict", 2021, "structured", 4, True, event_date=today)
+        self.assertEqual(q_repo.get_year_summary_map("subj-ict", "structured")[2021], (4, 4))
+        q_repo.bulk_set_completed("subj-ict", 2021, "structured", 4, False, event_date=today)
+        self.assertEqual(q_repo.get_year_summary_map("subj-ict", "structured")[2021], (0, 4))
+
+        # Practice Analysis shows exact completed/remaining numbers per year & subject
+        analysis = q_repo.get_practice_analysis(focus_date=today)
+        phy_2022_s = next(
+            r for r in analysis["by_paper_year"]
+            if r["subject_id"] == "subj-physics" and r["year"] == 2022 and r["question_type"] == "structured"
+        )
+        self.assertEqual(phy_2022_s["completed_numbers"], [2])
+        self.assertEqual(phy_2022_s["remaining_numbers"], [1, 3, 4])
+        self.assertEqual(phy_2022_s["pct"], 25)
+
 
 if __name__ == "__main__":
     unittest.main()

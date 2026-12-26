@@ -6,7 +6,7 @@ without losing records, IDs, or relationships.
 
 from __future__ import annotations
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -204,9 +204,72 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE SET NULL
     );
     """,
+    """
+    CREATE TABLE IF NOT EXISTS practice_questions (
+        id TEXT PRIMARY KEY,
+        subject_id TEXT,
+        year INTEGER NOT NULL CHECK(year BETWEEN 2010 AND 2026),
+        question_type TEXT NOT NULL CHECK(question_type IN ('short', 'mcq', 'structured')),
+        question_number INTEGER NOT NULL CHECK(question_number >= 1),
+        title TEXT NOT NULL DEFAULT '',
+        question_text TEXT NOT NULL DEFAULT '',
+        option_a TEXT NOT NULL DEFAULT '',
+        option_b TEXT NOT NULL DEFAULT '',
+        option_c TEXT NOT NULL DEFAULT '',
+        option_d TEXT NOT NULL DEFAULT '',
+        correct_answer TEXT NOT NULL DEFAULT '',
+        explanation TEXT NOT NULL DEFAULT '',
+        selected_answer TEXT NOT NULL DEFAULT '',
+        pdf_path TEXT NOT NULL DEFAULT '',
+        image_path TEXT NOT NULL DEFAULT '',
+        is_completed INTEGER NOT NULL DEFAULT 0,
+        completed_at TEXT,
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(subject_id, year, question_type, question_number),
+        FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE SET NULL
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS daily_practice_items (
+        id TEXT PRIMARY KEY,
+        practice_date TEXT NOT NULL,
+        question_id TEXT NOT NULL,
+        subject_id TEXT,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        is_completed INTEGER NOT NULL DEFAULT 0,
+        completed_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(practice_date, question_id),
+        FOREIGN KEY (question_id) REFERENCES practice_questions(id) ON DELETE CASCADE,
+        FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE SET NULL
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS practice_history (
+        id TEXT PRIMARY KEY,
+        question_id TEXT,
+        subject_id TEXT,
+        year INTEGER,
+        question_type TEXT NOT NULL DEFAULT 'short',
+        event_date TEXT NOT NULL,
+        completed_at TEXT NOT NULL,
+        FOREIGN KEY (question_id) REFERENCES practice_questions(id) ON DELETE SET NULL,
+        FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE SET NULL
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS achievements (
+        id TEXT PRIMARY KEY,
+        unlocked_at TEXT NOT NULL
+    );
+    """,
     "CREATE INDEX IF NOT EXISTS idx_tasks_date ON tasks(task_date);",
     "CREATE INDEX IF NOT EXISTS idx_sessions_date ON study_sessions(session_date);",
     "CREATE INDEX IF NOT EXISTS idx_papers_category ON papers(category);",
+    "CREATE INDEX IF NOT EXISTS idx_papers_year ON papers(year);",
     "CREATE INDEX IF NOT EXISTS idx_classes_day ON classes(day_of_week);",
     "CREATE INDEX IF NOT EXISTS idx_calendar_events_date ON calendar_events(event_date);",
     "CREATE INDEX IF NOT EXISTS idx_calendar_events_google_id ON calendar_events(google_event_id);",
@@ -214,6 +277,10 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_gcal_queue_status ON google_calendar_sync_queue(status, created_at);",
     "CREATE INDEX IF NOT EXISTS idx_reminders_trigger ON reminders(trigger_at, is_notified, is_enabled);",
     "CREATE INDEX IF NOT EXISTS idx_sync_queue_status ON sync_queue(status, created_at);",
+    "CREATE INDEX IF NOT EXISTS idx_pq_subject_year_type ON practice_questions(subject_id, year, question_type);",
+    "CREATE INDEX IF NOT EXISTS idx_pq_completed ON practice_questions(is_completed, completed_at);",
+    "CREATE INDEX IF NOT EXISTS idx_daily_practice_date ON daily_practice_items(practice_date, sort_order);",
+    "CREATE INDEX IF NOT EXISTS idx_practice_history_date ON practice_history(event_date, subject_id);",
 )
 
 # Additive columns applied to existing v1 SQLite databases without dropping or overwriting rows.

@@ -24,6 +24,7 @@ from database.db import DatabaseManager, generate_id
 from database.repositories import (
     ClassRepository,
     PaperRepository,
+    QuestionRepository,
     StudySessionRepository,
     SubjectRepository,
     TaskRepository,
@@ -179,6 +180,46 @@ ENTITY_SCHEMAS: dict[str, dict[str, Any]] = {
             }
         ],
     },
+    "practice_questions": {
+        "label": "Past Paper Practice Questions",
+        "columns": [
+            "id",
+            "subject",
+            "year",
+            "question_type",
+            "question_number",
+            "title",
+            "question_text",
+            "option_a",
+            "option_b",
+            "option_c",
+            "option_d",
+            "correct_answer",
+            "explanation",
+            "is_completed",
+            "notes",
+        ],
+        "required": ["subject", "year", "question_type", "question_number"],
+        "sample_rows": [
+            {
+                "id": "",
+                "subject": "Physics",
+                "year": "2024",
+                "question_type": "mcq",
+                "question_number": "1",
+                "title": "Question 1 (replace with your own text)",
+                "question_text": "",
+                "option_a": "",
+                "option_b": "",
+                "option_c": "",
+                "option_d": "",
+                "correct_answer": "",
+                "explanation": "",
+                "is_completed": "0",
+                "notes": "Add your own past-paper question details here",
+            }
+        ],
+    },
 }
 
 
@@ -251,6 +292,7 @@ class CsvService:
         self.classes = ClassRepository(db)
         self.timetable = TimetableRepository(db)
         self.papers = PaperRepository(db)
+        self.questions = QuestionRepository(db)
         self.sessions = StudySessionRepository(db)
 
     def _resolve_subject_id(self, name_or_id: str, create_if_missing: bool = False) -> str | None:
@@ -279,6 +321,8 @@ class CsvService:
             return self.papers.get_by_id(record_id) is not None
         if entity_type == "study_timetable":
             return self.timetable.get_by_id(record_id) is not None
+        if entity_type == "practice_questions":
+            return self.questions.get_by_id(record_id) is not None
         return False
 
     def preview_import(self, entity_type: str, file_path: Path | str) -> ImportPreview:
@@ -316,17 +360,32 @@ class CsvService:
                 if record_id:
                     seen_ids.add(record_id)
 
+                existing_id = ""
+                if record_id and self._record_exists(entity_type, record_id):
+                    existing_id = record_id
+                elif entity_type == "practice_questions" and not errors:
+                    sid = self._resolve_subject_id(cleaned.get("subject", ""), create_if_missing=False)
+                    if sid:
+                        hit = self.questions.get_by_key(
+                            sid,
+                            int(cleaned.get("year") or 0),
+                            cleaned.get("question_type", "").lower(),
+                            int(cleaned.get("question_number") or 0),
+                        )
+                        if hit:
+                            existing_id = str(hit["id"])
+
                 if errors:
                     preview.rows.append(
                         PreviewRow(row_number=row_num, data=cleaned, action="error", errors=errors)
                     )
-                elif record_id and self._record_exists(entity_type, record_id):
+                elif existing_id:
                     preview.rows.append(
                         PreviewRow(
                             row_number=row_num,
                             data=cleaned,
                             action="update",
-                            existing_id=record_id,
+                            existing_id=existing_id,
                         )
                     )
                 else:
@@ -400,6 +459,27 @@ class CsvService:
                 errors.append("start_time must use HH:MM")
             if row.get("end_time") and not _valid_time(row["end_time"]):
                 errors.append("end_time must use HH:MM")
+
+        elif entity_type == "practice_questions":
+            if row.get("year"):
+                try:
+                    yr = int(row["year"])
+                    if yr < 2010 or yr > 2026:
+                        errors.append("year must be between 2010 and 2026")
+                except ValueError:
+                    errors.append("year must be a 4-digit integer")
+            if row.get("question_type") and row["question_type"].lower() not in ("short", "mcq", "structured"):
+                errors.append("question_type must be short, mcq, or structured")
+            if row.get("question_number"):
+                try:
+                    qn = int(row["question_number"])
+                    if qn < 1 or qn > 200:
+                        errors.append("question_number must be between 1 and 200")
+                except ValueError:
+                    errors.append("question_number must be an integer")
+            if row.get("correct_answer") and row["question_type"].lower() == "mcq":
+                if row["correct_answer"].upper() not in ("A", "B", "C", "D"):
+                    errors.append("correct_answer for MCQ must be A, B, C, or D")
 
         return errors
 
@@ -499,6 +579,26 @@ class CsvService:
                         "end_time": row.get("end_time", "08:00"),
                         "subject_id": subject_id,
                         "title": row.get("title", ""),
+                        "notes": row.get("notes", ""),
+                    }
+                )
+            elif preview.entity_type == "practice_questions":
+                self.questions.upsert(
+                    {
+                        "id": prow.existing_id or record_id or "",
+                        "subject_id": subject_id,
+                        "year": int(row.get("year") or 2024),
+                        "question_type": row.get("question_type", "short").lower(),
+                        "question_number": int(row.get("question_number") or 1),
+                        "title": row.get("title", ""),
+                        "question_text": row.get("question_text", ""),
+                        "option_a": row.get("option_a", ""),
+                        "option_b": row.get("option_b", ""),
+                        "option_c": row.get("option_c", ""),
+                        "option_d": row.get("option_d", ""),
+                        "correct_answer": row.get("correct_answer", ""),
+                        "explanation": row.get("explanation", ""),
+                        "is_completed": row.get("is_completed", "0"),
                         "notes": row.get("notes", ""),
                     }
                 )
@@ -698,6 +798,28 @@ class CsvService:
                         "date_or_day": f"{tt['day_of_week']} {tt['start_time']}-{tt['end_time']}",
                         "status_or_priority": "Scheduled",
                         "extra": tt["notes"],
+                    }
+                )
+        elif export_type == "practice_questions":
+            fieldnames = ENTITY_SCHEMAS["practice_questions"]["columns"]
+            for q in self.questions.list_questions():
+                rows.append(
+                    {
+                        "id": q["id"],
+                        "subject": q.get("subject_name", ""),
+                        "year": q["year"],
+                        "question_type": q["question_type"],
+                        "question_number": q["question_number"],
+                        "title": q.get("title", ""),
+                        "question_text": q.get("question_text", ""),
+                        "option_a": q.get("option_a", ""),
+                        "option_b": q.get("option_b", ""),
+                        "option_c": q.get("option_c", ""),
+                        "option_d": q.get("option_d", ""),
+                        "correct_answer": q.get("correct_answer", ""),
+                        "explanation": q.get("explanation", ""),
+                        "is_completed": q.get("is_completed", 0),
+                        "notes": q.get("notes", ""),
                     }
                 )
         else:

@@ -144,6 +144,16 @@ class DatabaseManager:
                         ),
                     )
 
+            # Upgrade legacy default monochrome subject colors to distinct subject-wise colors
+            legacy_blue = {"#2563EB", "#1D4ED8", "#3B82F6"}
+            for subj in DEFAULT_SUBJECTS:
+                row = conn.execute("SELECT color_hex FROM subjects WHERE id = ?", (subj["id"],)).fetchone()
+                if row and str(row["color_hex"]).upper() in legacy_blue and subj["color_hex"].upper() != str(row["color_hex"]).upper():
+                    conn.execute(
+                        "UPDATE subjects SET color_hex = ?, updated_at = ? WHERE id = ?",
+                        (subj["color_hex"], now, subj["id"]),
+                    )
+
             defaults = {
                 "schema_version": str(SCHEMA_VERSION),
                 "exam_date": DEFAULT_EXAM_DATE,
@@ -165,6 +175,13 @@ class DatabaseManager:
                 "github_repo_name": GITHUB_REPO_NAME,
                 "update_dismissed_version": "",
                 "update_last_checked_at": "",
+                "daily_question_target": "15",
+                "daily_dist_pure": "3",
+                "daily_dist_applied": "3",
+                "daily_dist_physics": "5",
+                "daily_dist_ict": "4",
+                "weekly_question_goal": "90",
+                "personal_best_daily": "0",
             }
             for key, value in defaults.items():
                 conn.execute(

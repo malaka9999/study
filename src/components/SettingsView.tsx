@@ -97,6 +97,16 @@ export function SettingsView({
         calendar_events: Array.isArray(parsed.calendar_events) ? parsed.calendar_events : base.calendar_events,
         calendar_sync_queue: Array.isArray(parsed.calendar_sync_queue) ? parsed.calendar_sync_queue : [],
         papers: Array.isArray(parsed.papers) ? parsed.papers : base.papers,
+        practice_questions: Array.isArray(parsed.practice_questions)
+          ? parsed.practice_questions
+          : base.practice_questions,
+        daily_practice_items: Array.isArray(parsed.daily_practice_items)
+          ? parsed.daily_practice_items
+          : base.daily_practice_items,
+        practice_history: Array.isArray(parsed.practice_history)
+          ? parsed.practice_history
+          : base.practice_history,
+        achievements: Array.isArray(parsed.achievements) ? parsed.achievements : base.achievements,
         study_sessions: Array.isArray(parsed.study_sessions) ? parsed.study_sessions : base.study_sessions,
         settings: parsed.settings ? {...base.settings, ...parsed.settings} : base.settings,
         sync_queue: Array.isArray(parsed.sync_queue) ? parsed.sync_queue : [],

@@ -82,6 +82,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "check_updates": "Check for Updates",
         "auto_check_updates": "Automatically check GitHub Releases on startup",
         "up_to_date": "You are up to date",
+        "nav_daily_practice": "Daily Practice",
+        "full_past_papers": "Full Past Papers",
+        "practice_papers": "Past Paper Practice",
+        "daily_practice_title": "Daily Question Practice",
+        "streak_label": "Study Streak",
+        "achievements_title": "Achievements & Milestones",
     },
     "si": {
         "app_title": "A/L අධ්‍යයන කළමනාකරු",
@@ -162,6 +168,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "check_updates": "යාවත්කාලීන පරීක්ෂා කරන්න",
         "auto_check_updates": "ආරම්භයේදී GitHub Releases ස්වයංක්‍රීයව පරීක්ෂා කරන්න",
         "up_to_date": "ඔබේ අනුවාදය යාවත්කාලීනයි",
+        "nav_daily_practice": "දෛනික පුහුණුව",
+        "full_past_papers": "සම්පූර්ණ පසුගිය පත්‍ර",
+        "practice_papers": "ප්‍රශ්න පුහුණුව (MCQ / Structured)",
+        "daily_practice_title": "දෛනික ප්‍රශ්න පුහුණුව",
+        "streak_label": "අධ්‍යයන දින පෙළ",
+        "achievements_title": "ජයග්‍රහණ සහ ලාංඡන",
     },
 }
 

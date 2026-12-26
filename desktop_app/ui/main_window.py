@@ -25,9 +25,12 @@ from PySide6.QtWidgets import (
 from config import APP_NAME, DEFAULT_THEME, ICON_PATH
 from database.db import DatabaseManager
 from database.repositories import (
+    AnalyticsRepository,
     CalendarEventRepository,
     ClassRepository,
+    DailyPracticeRepository,
     PaperRepository,
+    QuestionRepository,
     SettingsRepository,
     StudySessionRepository,
     SubjectRepository,
@@ -38,6 +41,7 @@ from database.repositories import (
 from i18n.translations import Translator
 from services.backup_service import BackupService
 from services.csv_service import CsvService
+from services.gamification_service import GamificationService
 from services.google_calendar_service import GoogleCalendarService
 from services.notification_service import NotificationService
 from services.pdf_service import PdfService
@@ -46,6 +50,7 @@ from services.update_service import UpdateError, UpdateInfo, UpdateService
 from ui.calendar_view import CalendarView
 from ui.classes_view import ClassesView
 from ui.csv_view import CsvView
+from ui.daily_practice_view import DailyPracticeView
 from ui.dashboard_view import DashboardView
 from ui.papers_view import PapersView
 from ui.settings_view import SettingsView
@@ -68,6 +73,9 @@ class MainWindow(QMainWindow):
         self.timetable_repo = TimetableRepository(db)
         self.calendar_repo = CalendarEventRepository(db)
         self.papers_repo = PaperRepository(db)
+        self.questions_repo = QuestionRepository(db)
+        self.daily_repo = DailyPracticeRepository(db)
+        self.analytics_repo = AnalyticsRepository(db)
         self.settings_repo = SettingsRepository(db)
 
         self.sessions_repo.recover_interrupted_sessions()
@@ -78,6 +86,7 @@ class MainWindow(QMainWindow):
         self.pdf_service = PdfService()
         self.sync_service = SyncService(db)
         self.google_service = GoogleCalendarService(db)
+        self.gamification = GamificationService(db)
         self.update_service = UpdateService(db)
         self._startup_update_worker: UpdateCheckWorker | None = None
         self._manual_update_worker: UpdateCheckWorker | None = None
@@ -135,6 +144,7 @@ class MainWindow(QMainWindow):
         # Exact 7 sidebar sections requested in Part 3
         nav_items = [
             ("dashboard", "nav_dashboard"),
+            ("daily_practice", "nav_daily_practice"),
             ("calendar", "nav_calendar"),
             ("tasks", "nav_tasks"),
             ("tracker", "nav_tracker"),
@@ -180,10 +190,27 @@ class MainWindow(QMainWindow):
             self.calendar_repo,
             self.google_service,
             self.translator,
+            papers_repo=self.papers_repo,
+            questions_repo=self.questions_repo,
+            daily_repo=self.daily_repo,
+            analytics_repo=self.analytics_repo,
+            gamification=self.gamification,
         )
         self.dashboard_view.open_timer_requested.connect(self._open_fullscreen_timer)
         self.dashboard_view.open_calendar_requested.connect(lambda: self._switch_page("calendar"))
         self.dashboard_view.open_settings_requested.connect(lambda: self._switch_page("settings"))
+        self.dashboard_view.open_papers_requested.connect(lambda: self._switch_page("papers"))
+        self.dashboard_view.open_daily_practice_requested.connect(lambda: self._switch_page("daily_practice"))
+
+        self.daily_practice_view = DailyPracticeView(
+            self.daily_repo,
+            self.questions_repo,
+            self.subjects_repo,
+            self.gamification,
+            self.pdf_service,
+            self.translator,
+        )
+        self.daily_practice_view.data_changed.connect(self.dashboard_view.refresh)
 
         self.calendar_view = CalendarView(
             self.calendar_repo,
@@ -200,7 +227,17 @@ class MainWindow(QMainWindow):
         self.tasks_view = TasksView(self.tasks_repo, self.templates_repo, self.subjects_repo, self.translator)
         self.tracker_view = TrackerView(self.sessions_repo, self.translator)
         self.classes_view = ClassesView(self.classes_repo, self.subjects_repo, self.translator)
-        self.papers_view = PapersView(self.papers_repo, self.subjects_repo, self.pdf_service, self.translator)
+        self.papers_view = PapersView(
+            self.papers_repo,
+            self.subjects_repo,
+            self.pdf_service,
+            self.translator,
+            questions_repo=self.questions_repo,
+            csv_service=self.csv_service,
+            gamification=self.gamification,
+        )
+        self.papers_view.data_changed.connect(self.dashboard_view.refresh)
+        self.papers_view.data_changed.connect(self.daily_practice_view.refresh)
         self.csv_view = CsvView(self.csv_service, self.translator, self.settings_repo)
         self.settings_view = SettingsView(
             self.settings_repo,
@@ -217,6 +254,7 @@ class MainWindow(QMainWindow):
 
         self.views: dict[str, QWidget] = {
             "dashboard": self.dashboard_view,
+            "daily_practice": self.daily_practice_view,
             "calendar": self.calendar_view,
             "tasks": self.tasks_view,
             "tracker": self.tracker_view,
@@ -295,6 +333,9 @@ class MainWindow(QMainWindow):
             self.translator.t("theme_light") if normalized == "dark" else self.translator.t("theme_dark")
         )
         self.calendar_view.grid_canvas.set_theme(normalized)
+        self.dashboard_view.set_theme(normalized)
+        self.daily_practice_view.set_theme(normalized)
+        self.papers_view.set_theme(normalized)
         self.timer_window.apply_theme(normalized)
 
     def _toggle_theme(self) -> None:
@@ -309,6 +350,7 @@ class MainWindow(QMainWindow):
         self.brand_label.setText(self.translator.t("app_title"))
         labels = {
             "dashboard": "nav_dashboard",
+            "daily_practice": "nav_daily_practice",
             "calendar": "nav_calendar",
             "tasks": "nav_tasks",
             "tracker": "nav_tracker",
@@ -322,6 +364,8 @@ class MainWindow(QMainWindow):
         self.timer_shortcut_btn.setText(self.translator.t("open_timer"))
         self._apply_theme(self.settings_repo.get("theme", DEFAULT_THEME))
         self.dashboard_view.refresh()
+        self.daily_practice_view.refresh()
+        self.papers_view.refresh()
         self.calendar_view.refresh()
         self.tracker_view.refresh()
 

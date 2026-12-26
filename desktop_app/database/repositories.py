@@ -568,6 +568,7 @@ class PaperRepository:
         subject_id: str | None = None,
         status: str | None = None,
         search: str = "",
+        year: int | None = None,
     ) -> list[dict[str, Any]]:
         if category not in ("past", "teacher"):
             raise ValueError("Paper category must be 'past' or 'teacher'.")
@@ -577,6 +578,9 @@ class PaperRepository:
         if subject_id:
             clauses.append("p.subject_id = ?")
             params.append(subject_id)
+        if year is not None:
+            clauses.append("p.year = ?")
+            params.append(int(year))
         if status and status != "All":
             clauses.append("p.status = ?")
             params.append(status)
@@ -1187,4 +1191,991 @@ class GoogleSyncQueueRepository:
     def clear_synced(self) -> None:
         with self.db.transaction() as conn:
             conn.execute("DELETE FROM google_calendar_sync_queue WHERE status = 'synced'")
+
+
+class QuestionRepository:
+    """Repository for Past Paper Practice questions (2010-2026) with zero fake content."""
+
+    def __init__(self, db: DatabaseManager) -> None:
+        self.db = db
+
+    def ensure_year_slots(
+        self,
+        subject_id: str,
+        year: int,
+        question_type: str,
+        count: int,
+    ) -> int:
+        """Create blank numbered tracker slots (e.g. Q1..Q10 or Q1..Q50) without inventing fake questions."""
+        if year < 2010 or year > 2026:
+            raise ValueError("Year must be between 2010 and 2026.")
+        if question_type not in ("short", "mcq", "structured"):
+            raise ValueError("Invalid question type.")
+        count = max(1, min(100, int(count)))
+        now = utc_now_iso()
+        inserted = 0
+        with self.db.transaction() as conn:
+            for qnum in range(1, count + 1):
+                exists = conn.execute(
+                    """
+                    SELECT 1 FROM practice_questions
+                    WHERE subject_id = ? AND year = ? AND question_type = ? AND question_number = ?
+                    """,
+                    (subject_id, year, question_type, qnum),
+                ).fetchone()
+                if exists:
+                    continue
+                qid = generate_id("q")
+                conn.execute(
+                    """
+                    INSERT INTO practice_questions (
+                        id, subject_id, year, question_type, question_number,
+                        title, is_completed, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, '', 0, ?, ?)
+                    """,
+                    (qid, subject_id, year, question_type, qnum, now, now),
+                )
+                inserted += 1
+        return inserted
+
+    def list_questions(
+        self,
+        subject_id: str | None = None,
+        year: int | None = None,
+        question_type: str | None = None,
+        search: str = "",
+        completed_only: bool | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if subject_id:
+            clauses.append("q.subject_id = ?")
+            params.append(subject_id)
+        if year is not None:
+            clauses.append("q.year = ?")
+            params.append(int(year))
+        if question_type and question_type != "all":
+            clauses.append("q.question_type = ?")
+            params.append(question_type)
+        if completed_only is True:
+            clauses.append("q.is_completed = 1")
+        elif completed_only is False:
+            clauses.append("q.is_completed = 0")
+        if search.strip():
+            like = f"%{search.strip()}%"
+            clauses.append("(q.title LIKE ? OR q.question_text LIKE ? OR q.notes LIKE ?)")
+            params.extend([like, like, like])
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"""
+            SELECT q.*, COALESCE(s.name, 'General') AS subject_name,
+                   COALESCE(s.color_hex, '#2563EB') AS subject_color
+            FROM practice_questions q
+            LEFT JOIN subjects s ON q.subject_id = s.id
+            {where_sql}
+            ORDER BY q.year DESC, q.subject_id ASC, q.question_type ASC, q.question_number ASC
+        """
+        with self.db.transaction() as conn:
+            return _rows_to_dicts(conn.execute(sql, params).fetchall())
+
+    def get_by_id(self, question_id: str) -> dict[str, Any] | None:
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT q.*, COALESCE(s.name, 'General') AS subject_name,
+                       COALESCE(s.color_hex, '#2563EB') AS subject_color
+                FROM practice_questions q
+                LEFT JOIN subjects s ON q.subject_id = s.id
+                WHERE q.id = ?
+                """,
+                (question_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_by_key(
+        self, subject_id: str | None, year: int, question_type: str, question_number: int
+    ) -> dict[str, Any] | None:
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM practice_questions
+                WHERE subject_id IS ? AND year = ? AND question_type = ? AND question_number = ?
+                """,
+                (subject_id, int(year), question_type, int(question_number)),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def upsert(self, data: dict[str, Any]) -> dict[str, Any]:
+        subject_id = (data.get("subject_id") or "").strip() or None
+        year = int(data.get("year") or 2024)
+        if year < 2010 or year > 2026:
+            raise ValueError("Year must be between 2010 and 2026.")
+        qtype = (data.get("question_type") or "short").strip().lower()
+        if qtype not in ("short", "mcq", "structured"):
+            raise ValueError("Question type must be 'short', 'mcq', or 'structured'.")
+        qnum = max(1, int(data.get("question_number") or 1))
+        qid = (data.get("id") or "").strip()
+        now = utc_now_iso()
+        is_completed = 1 if str(data.get("is_completed", 0)).lower() in ("1", "true", "yes", "completed") else 0
+        completed_at = data.get("completed_at") or (now if is_completed else None)
+
+        with self.db.transaction() as conn:
+            if not qid:
+                existing_key = conn.execute(
+                    """
+                    SELECT id, created_at FROM practice_questions
+                    WHERE subject_id IS ? AND year = ? AND question_type = ? AND question_number = ?
+                    """,
+                    (subject_id, year, qtype, qnum),
+                ).fetchone()
+                qid = str(existing_key["id"]) if existing_key else generate_id("q")
+                created_at = str(existing_key["created_at"]) if existing_key else now
+            else:
+                existing = conn.execute(
+                    "SELECT created_at FROM practice_questions WHERE id = ?", (qid,)
+                ).fetchone()
+                created_at = str(existing["created_at"]) if existing else now
+
+            prev_row = conn.execute(
+                "SELECT is_completed FROM practice_questions WHERE id = ?", (qid,)
+            ).fetchone()
+            prev_completed = int(prev_row["is_completed"]) if prev_row else 0
+
+            conn.execute(
+                """
+                INSERT INTO practice_questions (
+                    id, subject_id, year, question_type, question_number,
+                    title, question_text, option_a, option_b, option_c, option_d,
+                    correct_answer, explanation, selected_answer, pdf_path, image_path,
+                    is_completed, completed_at, notes, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    subject_id = excluded.subject_id,
+                    year = excluded.year,
+                    question_type = excluded.question_type,
+                    question_number = excluded.question_number,
+                    title = excluded.title,
+                    question_text = excluded.question_text,
+                    option_a = excluded.option_a,
+                    option_b = excluded.option_b,
+                    option_c = excluded.option_c,
+                    option_d = excluded.option_d,
+                    correct_answer = excluded.correct_answer,
+                    explanation = excluded.explanation,
+                    selected_answer = excluded.selected_answer,
+                    pdf_path = excluded.pdf_path,
+                    image_path = excluded.image_path,
+                    is_completed = excluded.is_completed,
+                    completed_at = excluded.completed_at,
+                    notes = excluded.notes,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    qid,
+                    subject_id,
+                    year,
+                    qtype,
+                    qnum,
+                    (data.get("title") or "").strip(),
+                    (data.get("question_text") or "").strip(),
+                    (data.get("option_a") or "").strip(),
+                    (data.get("option_b") or "").strip(),
+                    (data.get("option_c") or "").strip(),
+                    (data.get("option_d") or "").strip(),
+                    (data.get("correct_answer") or "").strip().upper(),
+                    (data.get("explanation") or "").strip(),
+                    (data.get("selected_answer") or "").strip().upper(),
+                    (data.get("pdf_path") or "").strip(),
+                    (data.get("image_path") or "").strip(),
+                    is_completed,
+                    completed_at,
+                    (data.get("notes") or "").strip(),
+                    created_at,
+                    now,
+                ),
+            )
+            if is_completed and not prev_completed:
+                conn.execute(
+                    """
+                    INSERT INTO practice_history (id, question_id, subject_id, year, question_type, event_date, completed_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (generate_id("ph"), qid, subject_id, year, qtype, date.today().isoformat(), now),
+                )
+            elif not is_completed and prev_completed:
+                conn.execute("DELETE FROM practice_history WHERE question_id = ?", (qid,))
+
+            record = dict(
+                conn.execute("SELECT * FROM practice_questions WHERE id = ?", (qid,)).fetchone()
+            )
+            self.db.enqueue_sync(conn, "practice_questions", qid, "upsert", record)
+            return record
+
+    def set_completed(self, question_id: str, completed: bool, event_date: str | None = None) -> None:
+        now = utc_now_iso()
+        target_date = event_date or date.today().isoformat()
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT subject_id, year, question_type, is_completed FROM practice_questions WHERE id = ?",
+                (question_id,),
+            ).fetchone()
+            if not row:
+                return
+            conn.execute(
+                """
+                UPDATE practice_questions
+                SET is_completed = ?, completed_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (1 if completed else 0, now if completed else None, now, question_id),
+            )
+            conn.execute(
+                """
+                UPDATE daily_practice_items
+                SET is_completed = ?, completed_at = ?, updated_at = ?
+                WHERE question_id = ? AND practice_date = ?
+                """,
+                (1 if completed else 0, now if completed else None, now, question_id, target_date),
+            )
+            if completed and not int(row["is_completed"]):
+                conn.execute(
+                    """
+                    INSERT INTO practice_history (id, question_id, subject_id, year, question_type, event_date, completed_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (generate_id("ph"), question_id, row["subject_id"], row["year"], row["question_type"], target_date, now),
+                )
+            elif not completed:
+                conn.execute("DELETE FROM practice_history WHERE question_id = ?", (question_id,))
+
+    def set_selected_answer(self, question_id: str, choice: str) -> None:
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE practice_questions SET selected_answer = ?, updated_at = ? WHERE id = ?",
+                ((choice or "").strip().upper(), utc_now_iso(), question_id),
+            )
+
+    def delete(self, question_id: str) -> None:
+        with self.db.transaction() as conn:
+            conn.execute("DELETE FROM practice_history WHERE question_id = ?", (question_id,))
+            conn.execute("DELETE FROM practice_questions WHERE id = ?", (question_id,))
+            self.db.enqueue_sync(conn, "practice_questions", question_id, "delete", {"id": question_id})
+
+    def count_summary(self) -> dict[str, int]:
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS total,
+                       COALESCE(SUM(CASE WHEN is_completed = 1 THEN 1 ELSE 0 END), 0) AS completed
+                FROM practice_questions
+                """
+            ).fetchone()
+            return {"total": int(row["total"]), "completed": int(row["completed"])}
+
+    def get_year_summary_map(self, subject_id: str, question_type: str) -> dict[int, tuple[int, int]]:
+        """Return {year: (completed_count, target_count)} for fast year-grid badges."""
+        from config import get_slot_count
+
+        default_count = get_slot_count(subject_id, question_type)
+        with self.db.transaction() as conn:
+            rows = conn.execute(
+                """
+                SELECT year,
+                       COALESCE(SUM(CASE WHEN is_completed = 1 THEN 1 ELSE 0 END), 0) AS done,
+                       COALESCE(MAX(question_number), 0) AS max_num
+                FROM practice_questions
+                WHERE subject_id = ? AND question_type = ?
+                GROUP BY year
+                """,
+                (subject_id, question_type),
+            ).fetchall()
+        out: dict[int, tuple[int, int]] = {}
+        for r in rows:
+            target = max(default_count, int(r["max_num"]))
+            out[int(r["year"])] = (int(r["done"]), target)
+        return out
+
+    def toggle_number_slot(
+        self,
+        subject_id: str,
+        year: int,
+        question_type: str,
+        question_number: int,
+        completed: bool,
+        event_date: str | None = None,
+    ) -> dict[str, Any]:
+        """Toggle a numbered box (auto-creating blank slot if missing) in a single click."""
+        target_date = event_date or date.today().isoformat()
+        now = utc_now_iso()
+        qtype = (question_type or "short").strip().lower()
+        qnum = max(1, int(question_number))
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT id, is_completed FROM practice_questions
+                WHERE subject_id = ? AND year = ? AND question_type = ? AND question_number = ?
+                """,
+                (subject_id, int(year), qtype, qnum),
+            ).fetchone()
+            if not row:
+                qid = generate_id("q")
+                conn.execute(
+                    """
+                    INSERT INTO practice_questions (
+                        id, subject_id, year, question_type, question_number,
+                        title, question_text, option_a, option_b, option_c, option_d,
+                        correct_answer, explanation, selected_answer, pdf_path, image_path,
+                        is_completed, completed_at, notes, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, '', '', '', '', '', '', '', '', '', '', '', ?, ?, '', ?, ?)
+                    """,
+                    (qid, subject_id, int(year), qtype, qnum, 1 if completed else 0, now if completed else None, now, now),
+                )
+                prev_completed = 0
+            else:
+                qid = str(row["id"])
+                prev_completed = int(row["is_completed"])
+                conn.execute(
+                    """
+                    UPDATE practice_questions
+                    SET is_completed = ?, completed_at = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (1 if completed else 0, now if completed else None, now, qid),
+                )
+            conn.execute(
+                """
+                UPDATE daily_practice_items
+                SET is_completed = ?, completed_at = ?, updated_at = ?
+                WHERE question_id = ? AND practice_date = ?
+                """,
+                (1 if completed else 0, now if completed else None, now, qid, target_date),
+            )
+            if completed and not prev_completed:
+                conn.execute(
+                    """
+                    INSERT INTO practice_history (id, question_id, subject_id, year, question_type, event_date, completed_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (generate_id("ph"), qid, subject_id, int(year), qtype, target_date, now),
+                )
+            elif not completed:
+                conn.execute("DELETE FROM practice_history WHERE question_id = ?", (qid,))
+            rec = dict(conn.execute("SELECT * FROM practice_questions WHERE id = ?", (qid,)).fetchone())
+            return rec
+
+    def bulk_set_completed(
+        self,
+        subject_id: str,
+        year: int,
+        question_type: str,
+        count: int,
+        completed: bool,
+        event_date: str | None = None,
+    ) -> None:
+        """Ensure slots 1..count exist and mark all completed or uncompleted."""
+        self.ensure_year_slots(subject_id, year, question_type, count)
+        target_date = event_date or date.today().isoformat()
+        now = utc_now_iso()
+        with self.db.transaction() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, is_completed FROM practice_questions
+                WHERE subject_id = ? AND year = ? AND question_type = ? AND question_number <= ?
+                """,
+                (subject_id, int(year), question_type, int(count)),
+            ).fetchall()
+            for r in rows:
+                qid = str(r["id"])
+                prev = int(r["is_completed"])
+                conn.execute(
+                    "UPDATE practice_questions SET is_completed = ?, completed_at = ?, updated_at = ? WHERE id = ?",
+                    (1 if completed else 0, now if completed else None, now, qid),
+                )
+                conn.execute(
+                    "UPDATE daily_practice_items SET is_completed = ?, completed_at = ?, updated_at = ? WHERE question_id = ? AND practice_date = ?",
+                    (1 if completed else 0, now if completed else None, now, qid, target_date),
+                )
+                if completed and not prev:
+                    conn.execute(
+                        """
+                        INSERT INTO practice_history (id, question_id, subject_id, year, question_type, event_date, completed_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (generate_id("ph"), qid, subject_id, int(year), question_type, target_date, now),
+                    )
+                elif not completed:
+                    conn.execute("DELETE FROM practice_history WHERE question_id = ?", (qid,))
+
+    def get_practice_analysis(self, focus_date: str | None = None) -> dict[str, Any]:
+        """Return subject-wise and year-wise done vs remaining analysis for Daily Practice."""
+        from config import get_slot_count, get_subject_visual
+
+        fdate = focus_date or date.today().isoformat()
+        with self.db.transaction() as conn:
+            q_rows = conn.execute(
+                "SELECT id, subject_id, year, question_type, question_number, is_completed FROM practice_questions"
+            ).fetchall()
+            focus_rows = conn.execute(
+                """
+                SELECT q.subject_id, q.year, q.question_type
+                FROM daily_practice_items dpi
+                JOIN practice_questions q ON dpi.question_id = q.id
+                WHERE dpi.practice_date = ?
+                """,
+                (fdate,),
+            ).fetchall()
+            subj_rows = conn.execute(
+                "SELECT id, name FROM subjects WHERE is_active = 1 ORDER BY sort_order ASC"
+            ).fetchall()
+
+        focus_keys = {(str(r["subject_id"]), int(r["year"]), str(r["question_type"])) for r in focus_rows}
+        groups: dict[tuple[str, int, str], dict[str, set[int]]] = {}
+        for r in q_rows:
+            key = (str(r["subject_id"]), int(r["year"]), str(r["question_type"]))
+            g = groups.setdefault(key, {"done": set(), "all": set()})
+            qnum = int(r["question_number"])
+            g["all"].add(qnum)
+            if int(r["is_completed"]):
+                g["done"].add(qnum)
+
+        by_paper_year: list[dict[str, Any]] = []
+        for (sid, yr, qtype), g in groups.items():
+            default_cnt = get_slot_count(sid, qtype)
+            target_cnt = max(default_cnt, max(g["all"], default=0))
+            done_nums = sorted(g["done"])
+            rem_nums = [n for n in range(1, target_cnt + 1) if n not in g["done"]]
+            done_cnt = len(done_nums)
+            rem_cnt = max(0, target_cnt - done_cnt)
+            vis = get_subject_visual(sid)
+            by_paper_year.append(
+                {
+                    "subject_id": sid,
+                    "subject_name": vis["short"],
+                    "year": yr,
+                    "question_type": qtype,
+                    "target_count": target_cnt,
+                    "completed_count": done_cnt,
+                    "remaining_count": rem_cnt,
+                    "pct": round((done_cnt / target_cnt) * 100) if target_cnt else 0,
+                    "completed_numbers": done_nums,
+                    "remaining_numbers": rem_nums,
+                    "in_selected_date": (sid, yr, qtype) in focus_keys,
+                }
+            )
+
+        by_paper_year.sort(
+            key=lambda x: (not x["in_selected_date"], -x["year"], x["subject_name"], x["question_type"])
+        )
+
+        by_subject: list[dict[str, Any]] = []
+        for s in subj_rows[:4]:
+            sid = str(s["id"])
+            vis = get_subject_visual(sid, str(s["name"]))
+            s_rows = [r for r in by_paper_year if r["subject_id"] == sid]
+            done_s = sum(r["completed_count"] for r in s_rows)
+            tot_s = sum(r["target_count"] for r in s_rows)
+            rem_s = max(0, tot_s - done_s)
+            by_subject.append(
+                {
+                    "subject_id": sid,
+                    "short": vis["short"],
+                    "completed": done_s,
+                    "total": tot_s,
+                    "remaining": rem_s,
+                    "pct": round((done_s / tot_s) * 100) if tot_s else 0,
+                    "years_started": len({r["year"] for r in s_rows}),
+                }
+            )
+
+        total_tracked = sum(r["target_count"] for r in by_paper_year)
+        completed_total = sum(r["completed_count"] for r in by_paper_year)
+        remaining_total = max(0, total_tracked - completed_total)
+        return {
+            "totals": {
+                "completed": completed_total,
+                "total_tracked": total_tracked,
+                "remaining": remaining_total,
+                "active_papers": len(by_paper_year),
+                "pct": round((completed_total / total_tracked) * 100) if total_tracked else 0,
+            },
+            "by_subject": by_subject,
+            "by_paper_year": by_paper_year,
+        }
+
+
+class DailyPracticeRepository:
+    """Persistent daily practice checklists, smart subject distribution, and multi-day history."""
+
+    DIST_KEYS = {
+        "subj-pure-math": "daily_dist_pure",
+        "subj-applied-math": "daily_dist_applied",
+        "subj-physics": "daily_dist_physics",
+        "subj-ict": "daily_dist_ict",
+    }
+
+    def __init__(self, db: DatabaseManager) -> None:
+        self.db = db
+        self.settings = SettingsRepository(db)
+
+    def get_target(self) -> int:
+        try:
+            return max(1, min(100, int(self.settings.get("daily_question_target", "15"))))
+        except ValueError:
+            return 15
+
+    def get_distribution(self) -> dict[str, int]:
+        defaults = {"subj-pure-math": 3, "subj-applied-math": 3, "subj-physics": 5, "subj-ict": 4}
+        result: dict[str, int] = {}
+        for sid, key in self.DIST_KEYS.items():
+            try:
+                result[sid] = max(0, min(50, int(self.settings.get(key, str(defaults[sid])))))
+            except ValueError:
+                result[sid] = defaults[sid]
+        return result
+
+    def set_target_and_distribution(self, target: int, dist: dict[str, int]) -> None:
+        self.settings.set("daily_question_target", str(max(1, min(100, int(target)))))
+        for sid, key in self.DIST_KEYS.items():
+            if sid in dist:
+                self.settings.set(key, str(max(0, min(50, int(dist[sid])))))
+
+    def list_for_date(self, practice_date: str | None = None) -> list[dict[str, Any]]:
+        target_date = practice_date or date.today().isoformat()
+        sql = """
+            SELECT dpi.id AS item_id, dpi.practice_date, dpi.sort_order,
+                   dpi.is_completed AS daily_completed, dpi.completed_at AS daily_completed_at,
+                   q.*, COALESCE(s.name, 'General') AS subject_name,
+                   COALESCE(s.color_hex, '#2563EB') AS subject_color
+            FROM daily_practice_items dpi
+            JOIN practice_questions q ON dpi.question_id = q.id
+            LEFT JOIN subjects s ON q.subject_id = s.id
+            WHERE dpi.practice_date = ?
+            ORDER BY dpi.sort_order ASC, dpi.created_at ASC
+        """
+        with self.db.transaction() as conn:
+            return _rows_to_dicts(conn.execute(sql, (target_date,)).fetchall())
+
+    def list_history_dates(self, limit: int = 30) -> list[dict[str, Any]]:
+        sql = """
+            SELECT practice_date,
+                   COUNT(*) AS total,
+                   COALESCE(SUM(CASE WHEN is_completed = 1 THEN 1 ELSE 0 END), 0) AS completed
+            FROM daily_practice_items
+            GROUP BY practice_date
+            ORDER BY practice_date DESC
+            LIMIT ?
+        """
+        with self.db.transaction() as conn:
+            return _rows_to_dicts(conn.execute(sql, (limit,)).fetchall())
+
+    def add_question(self, practice_date: str, question_id: str) -> bool:
+        now = utc_now_iso()
+        with self.db.transaction() as conn:
+            q_row = conn.execute(
+                "SELECT id, subject_id, is_completed FROM practice_questions WHERE id = ?",
+                (question_id,),
+            ).fetchone()
+            if not q_row:
+                return False
+            exists = conn.execute(
+                "SELECT 1 FROM daily_practice_items WHERE practice_date = ? AND question_id = ?",
+                (practice_date, question_id),
+            ).fetchone()
+            if exists:
+                return False
+            next_order = conn.execute(
+                "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM daily_practice_items WHERE practice_date = ?",
+                (practice_date,),
+            ).fetchone()[0]
+            conn.execute(
+                """
+                INSERT INTO daily_practice_items (
+                    id, practice_date, question_id, subject_id, sort_order,
+                    is_completed, completed_at, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    generate_id("dpi"),
+                    practice_date,
+                    question_id,
+                    q_row["subject_id"],
+                    next_order,
+                    int(q_row["is_completed"]),
+                    now if int(q_row["is_completed"]) else None,
+                    now,
+                    now,
+                ),
+            )
+            return True
+
+    def remove_item(self, item_id: str) -> None:
+        with self.db.transaction() as conn:
+            conn.execute("DELETE FROM daily_practice_items WHERE id = ?", (item_id,))
+
+    def set_item_completed(self, item_id: str, completed: bool) -> None:
+        now = utc_now_iso()
+        with self.db.transaction() as conn:
+            item = conn.execute(
+                "SELECT practice_date, question_id, subject_id FROM daily_practice_items WHERE id = ?",
+                (item_id,),
+            ).fetchone()
+            if not item:
+                return
+            qid = str(item["question_id"])
+            pdate = str(item["practice_date"])
+            conn.execute(
+                "UPDATE daily_practice_items SET is_completed = ?, completed_at = ?, updated_at = ? WHERE id = ?",
+                (1 if completed else 0, now if completed else None, now, item_id),
+            )
+            q_row = conn.execute(
+                "SELECT subject_id, year, question_type, is_completed FROM practice_questions WHERE id = ?",
+                (qid,),
+            ).fetchone()
+            if q_row:
+                conn.execute(
+                    "UPDATE practice_questions SET is_completed = ?, completed_at = ?, updated_at = ? WHERE id = ?",
+                    (1 if completed else 0, now if completed else None, now, qid),
+                )
+                if completed and not int(q_row["is_completed"]):
+                    conn.execute(
+                        """
+                        INSERT INTO practice_history (id, question_id, subject_id, year, question_type, event_date, completed_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (generate_id("ph"), qid, q_row["subject_id"], q_row["year"], q_row["question_type"], pdate, now),
+                    )
+                elif not completed:
+                    conn.execute("DELETE FROM practice_history WHERE question_id = ?", (qid,))
+
+    def generate_smart_checklist(
+        self,
+        practice_date: str | None = None,
+        distribution: dict[str, int] | None = None,
+        replace_uncompleted: bool = False,
+    ) -> int:
+        """Select uncompleted questions across all four subjects and varied years without duplicates."""
+        target_date = practice_date or date.today().isoformat()
+        dist = distribution or self.get_distribution()
+        added = 0
+        now = utc_now_iso()
+
+        with self.db.transaction() as conn:
+            if replace_uncompleted:
+                conn.execute(
+                    "DELETE FROM daily_practice_items WHERE practice_date = ? AND is_completed = 0",
+                    (target_date,),
+                )
+            existing_rows = conn.execute(
+                "SELECT question_id, subject_id FROM daily_practice_items WHERE practice_date = ?",
+                (target_date,),
+            ).fetchall()
+            existing_qids = {str(r["question_id"]) for r in existing_rows}
+            existing_by_subject: dict[str, int] = {}
+            for r in existing_rows:
+                r_sid = str(r["subject_id"])
+                existing_by_subject[r_sid] = existing_by_subject.get(r_sid, 0) + 1
+            next_order = int(
+                conn.execute(
+                    "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM daily_practice_items WHERE practice_date = ?",
+                    (target_date,),
+                ).fetchone()[0]
+            )
+            for sid, quota in dist.items():
+                remaining = max(0, quota - existing_by_subject.get(sid, 0))
+                if remaining <= 0:
+                    continue
+                # Prefer uncompleted questions spread across different years (most recent first per year)
+                candidates = conn.execute(
+                    """
+                    SELECT id, year, question_number FROM practice_questions
+                    WHERE subject_id = ? AND is_completed = 0
+                    ORDER BY year DESC, question_number ASC
+                    """,
+                    (sid,),
+                ).fetchall()
+                chosen: list[str] = []
+                # Round-robin across years so daily practice spans multiple past papers
+                by_year: dict[int, list[str]] = {}
+                for row in candidates:
+                    qid = str(row["id"])
+                    if qid in existing_qids:
+                        continue
+                    by_year.setdefault(int(row["year"]), []).append(qid)
+                years = sorted(by_year.keys(), reverse=True)
+                while len(chosen) < remaining and years:
+                    next_years: list[int] = []
+                    for yr in years:
+                        if len(chosen) >= remaining:
+                            break
+                        bucket = by_year[yr]
+                        if bucket:
+                            chosen.append(bucket.pop(0))
+                        if bucket:
+                            next_years.append(yr)
+                    years = next_years
+
+                for qid in chosen:
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO daily_practice_items (
+                            id, practice_date, question_id, subject_id, sort_order,
+                            is_completed, completed_at, created_at, updated_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, 0, NULL, ?, ?)
+                        """,
+                        (generate_id("dpi"), target_date, qid, sid, next_order, now, now),
+                    )
+                    existing_qids.add(qid)
+                    next_order += 1
+                    added += 1
+        return added
+
+
+class AnalyticsRepository:
+    """Real SQLite aggregations for all Dashboard & Analytics charts (zero demo numbers)."""
+
+    def __init__(self, db: DatabaseManager) -> None:
+        self.db = db
+
+    def get_dashboard_metrics(self, reference_date: date | None = None) -> dict[str, Any]:
+        ref = reference_date or date.today()
+        today_str = ref.isoformat()
+        monday = ref - timedelta(days=ref.weekday())
+        sunday = monday + timedelta(days=6)
+        month_start = ref - timedelta(days=29)
+
+        with self.db.transaction() as conn:
+            q_row = conn.execute(
+                """
+                SELECT COUNT(*) AS total,
+                       COALESCE(SUM(CASE WHEN is_completed = 1 THEN 1 ELSE 0 END), 0) AS completed
+                FROM practice_questions
+                """
+            ).fetchone()
+            total_q = int(q_row["total"])
+            completed_q = int(q_row["completed"])
+
+            # Today's daily practice checklist progress
+            dp_row = conn.execute(
+                """
+                SELECT COUNT(*) AS total,
+                       COALESCE(SUM(CASE WHEN is_completed = 1 THEN 1 ELSE 0 END), 0) AS completed
+                FROM daily_practice_items WHERE practice_date = ?
+                """,
+                (today_str,),
+            ).fetchone()
+            daily_target_row = conn.execute(
+                "SELECT value FROM settings WHERE key = 'daily_question_target'"
+            ).fetchone()
+            daily_target = int(daily_target_row["value"]) if daily_target_row else 15
+
+            today_hist = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM practice_history WHERE event_date = ?",
+                    (today_str,),
+                ).fetchone()[0]
+            )
+            today_completed = max(int(dp_row["completed"]), today_hist)
+            today_total = max(int(dp_row["total"]), daily_target)
+
+            # Papers completed
+            papers_row = conn.execute(
+                """
+                SELECT COUNT(*) AS total,
+                       COALESCE(SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END), 0) AS completed
+                FROM papers
+                """
+            ).fetchone()
+            papers_completed = int(papers_row["completed"])
+            papers_total = int(papers_row["total"])
+
+            # Total study hours from completed study sessions
+            total_secs = int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(duration_seconds), 0) FROM study_sessions WHERE status = 'completed'"
+                ).fetchone()[0]
+            )
+
+            # A. Weekly Study Activity (questions completed Mon-Sun)
+            weekly_q_rows = conn.execute(
+                """
+                SELECT event_date, COUNT(*) AS cnt
+                FROM practice_history
+                WHERE event_date BETWEEN ? AND ?
+                GROUP BY event_date
+                """,
+                (monday.isoformat(), sunday.isoformat()),
+            ).fetchall()
+            wq_map = {str(r["event_date"]): int(r["cnt"]) for r in weekly_q_rows}
+            day_labels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+            weekly_activity = [
+                {
+                    "date": (monday + timedelta(days=i)).isoformat(),
+                    "label": day_labels[i],
+                    "value": wq_map.get((monday + timedelta(days=i)).isoformat(), 0),
+                }
+                for i in range(7)
+            ]
+
+            # B. Monthly Study Progress (last 30 days completed questions)
+            monthly_rows = conn.execute(
+                """
+                SELECT event_date, COUNT(*) AS cnt
+                FROM practice_history
+                WHERE event_date BETWEEN ? AND ?
+                GROUP BY event_date
+                """,
+                (month_start.isoformat(), today_str),
+            ).fetchall()
+            m_map = {str(r["event_date"]): int(r["cnt"]) for r in monthly_rows}
+            monthly_progress = [
+                {
+                    "date": (month_start + timedelta(days=i)).isoformat(),
+                    "label": (month_start + timedelta(days=i)).strftime("%d"),
+                    "value": m_map.get((month_start + timedelta(days=i)).isoformat(), 0),
+                }
+                for i in range(30)
+            ]
+
+            # C. Subject-wise Performance (completed questions per subject)
+            subj_rows = conn.execute(
+                """
+                SELECT s.id, s.name, s.color_hex,
+                       COUNT(q.id) AS total,
+                       COALESCE(SUM(CASE WHEN q.is_completed = 1 THEN 1 ELSE 0 END), 0) AS completed
+                FROM subjects s
+                LEFT JOIN practice_questions q ON q.subject_id = s.id
+                WHERE s.is_active = 1
+                GROUP BY s.id
+                ORDER BY s.sort_order ASC
+                """
+            ).fetchall()
+            subject_performance = [
+                {
+                    "id": str(r["id"]),
+                    "name": str(r["name"]),
+                    "color": str(r["color_hex"] or "#2563EB"),
+                    "total": int(r["total"]),
+                    "completed": int(r["completed"]),
+                }
+                for r in subj_rows
+            ]
+
+            # E. Year-wise Past Paper Progress (2010-2026)
+            yr_rows = conn.execute(
+                """
+                SELECT year,
+                       COUNT(*) AS total,
+                       COALESCE(SUM(CASE WHEN is_completed = 1 THEN 1 ELSE 0 END), 0) AS completed
+                FROM practice_questions
+                GROUP BY year
+                ORDER BY year ASC
+                """
+            ).fetchall()
+            yr_map = {int(r["year"]): (int(r["completed"]), int(r["total"])) for r in yr_rows}
+            yearly_progress = [
+                {
+                    "year": yr,
+                    "label": str(yr)[2:],
+                    "completed": yr_map.get(yr, (0, 0))[0],
+                    "total": yr_map.get(yr, (0, 0))[1],
+                }
+                for yr in range(2010, 2027)
+            ]
+
+            # F. Study Time Analytics (Daily last 7 days, Weekly last 6 weeks, Monthly last 6 months)
+            time_daily_rows = conn.execute(
+                """
+                SELECT session_date, COALESCE(SUM(duration_seconds), 0) AS secs
+                FROM study_sessions
+                WHERE status = 'completed' AND session_date BETWEEN ? AND ?
+                GROUP BY session_date
+                """,
+                (monday.isoformat(), sunday.isoformat()),
+            ).fetchall()
+            td_map = {str(r["session_date"]): int(r["secs"]) for r in time_daily_rows}
+            study_time_daily = [
+                {
+                    "label": day_labels[i],
+                    "date": (monday + timedelta(days=i)).isoformat(),
+                    "hours": round(td_map.get((monday + timedelta(days=i)).isoformat(), 0) / 3600.0, 2),
+                }
+                for i in range(7)
+            ]
+
+            study_time_weekly = []
+            for w in range(5, -1, -1):
+                ws = monday - timedelta(days=w * 7)
+                we = ws + timedelta(days=6)
+                secs = int(
+                    conn.execute(
+                        """
+                        SELECT COALESCE(SUM(duration_seconds), 0)
+                        FROM study_sessions
+                        WHERE status = 'completed' AND session_date BETWEEN ? AND ?
+                        """,
+                        (ws.isoformat(), we.isoformat()),
+                    ).fetchone()[0]
+                )
+                study_time_weekly.append({"label": ws.strftime("%b %d"), "hours": round(secs / 3600.0, 2)})
+
+            study_time_monthly = []
+            for m_off in range(5, -1, -1):
+                yr = ref.year
+                mo = ref.month - m_off
+                while mo <= 0:
+                    mo += 12
+                    yr -= 1
+                prefix = f"{yr:04d}-{mo:02d}"
+                secs = int(
+                    conn.execute(
+                        """
+                        SELECT COALESCE(SUM(duration_seconds), 0)
+                        FROM study_sessions
+                        WHERE status = 'completed' AND session_date LIKE ?
+                        """,
+                        (f"{prefix}%",),
+                    ).fetchone()[0]
+                )
+                study_time_monthly.append(
+                    {"label": date(yr, mo, 1).strftime("%b"), "hours": round(secs / 3600.0, 2)}
+                )
+
+            # History dates for streaks & personal best
+            active_dates_rows = conn.execute(
+                """
+                SELECT event_date, COUNT(*) AS cnt
+                FROM practice_history
+                GROUP BY event_date
+                ORDER BY event_date ASC
+                """
+            ).fetchall()
+            active_map = {str(r["event_date"]): int(r["cnt"]) for r in active_dates_rows}
+            best_daily = max(active_map.values()) if active_map else 0
+
+        return {
+            "total_questions": total_q,
+            "completed_questions": completed_q,
+            "today_completed": today_completed,
+            "today_target": today_total,
+            "daily_goal": daily_target,
+            "papers_completed": papers_completed,
+            "papers_total": papers_total,
+            "total_study_hours": round(total_secs / 3600.0, 1),
+            "weekly_activity": weekly_activity,
+            "monthly_progress": monthly_progress,
+            "subject_performance": subject_performance,
+            "yearly_progress": yearly_progress,
+            "study_time_daily": study_time_daily,
+            "study_time_weekly": study_time_weekly,
+            "study_time_monthly": study_time_monthly,
+            "active_question_dates": active_map,
+            "best_daily_questions": best_daily,
+            "weekly_questions_completed": sum(item["value"] for item in weekly_activity),
+        }
+
 
