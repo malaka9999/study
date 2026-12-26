@@ -199,8 +199,8 @@ class UpdateService:
         self._opener = opener or urllib.request.build_opener(_TrustedRedirectHandler())
 
     def get_repo_config(self) -> tuple[str, str]:
-        owner = (self.settings.get("github_repo_owner", GITHUB_REPO_OWNER) or "").strip()
-        repo = (self.settings.get("github_repo_name", GITHUB_REPO_NAME) or "").strip()
+        owner = (self.settings.get("github_repo_owner", GITHUB_REPO_OWNER) or "").strip() or GITHUB_REPO_OWNER
+        repo = (self.settings.get("github_repo_name", GITHUB_REPO_NAME) or "").strip() or GITHUB_REPO_NAME
         return (owner, repo)
 
     def set_repo_config(self, owner: str, repo: str, auto_check: bool) -> None:
@@ -286,16 +286,25 @@ class UpdateService:
             return (None, f"Update v{latest_ver} was deferred by user.")
 
         assets = data.get("assets") or []
+        expected_setup_lower = f"alstudymanager-setup-{latest_ver.lower()}.exe"
         installer_asset = None
-        checksum_asset = None
+        installer_priority = -1
         for asset in assets:
             name = str(asset.get("name") or "")
             lower = name.lower()
-            if lower.endswith(".exe") and "setup" in lower and installer_asset is None:
+            if not lower.endswith(".exe"):
+                continue
+            if lower == expected_setup_lower:
+                priority = 3
+            elif lower.startswith("alstudymanager-setup-"):
+                priority = 2
+            elif "setup" in lower:
+                priority = 1
+            else:
+                priority = -1
+            if priority > installer_priority:
                 installer_asset = asset
-            elif (lower.endswith(".sha256") or lower == "sha256sums.txt") and checksum_asset is None:
-                if lower.endswith(".exe.sha256") or lower == "sha256sums.txt":
-                    checksum_asset = asset
+                installer_priority = priority
 
         if installer_asset is None:
             return (None, f"Version v{latest_ver} is available, but no Windows Setup.exe asset was found.")

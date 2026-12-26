@@ -22,7 +22,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from config import APP_NAME, APP_VERSION, DB_PATH, GOOGLE_CREDENTIALS_PATH, REMINDER_CHOICES
+from config import (
+    APP_NAME,
+    APP_VERSION,
+    DB_PATH,
+    GITHUB_REPO_NAME,
+    GITHUB_REPO_OWNER,
+    GOOGLE_CREDENTIALS_PATH,
+    REMINDER_CHOICES,
+)
 from database.repositories import SettingsRepository, SubjectRepository
 from i18n.translations import Translator
 from services.backup_service import BackupService
@@ -281,9 +289,9 @@ class SettingsView(QWidget):
         u_form = QFormLayout()
         u_form.setSpacing(8)
         self.gh_owner_edit = QLineEdit()
-        self.gh_owner_edit.setPlaceholderText("e.g. your-github-username")
+        self.gh_owner_edit.setPlaceholderText(GITHUB_REPO_OWNER or "e.g. your-github-username")
         self.gh_repo_edit = QLineEdit()
-        self.gh_repo_edit.setPlaceholderText("AL-Study-Manager")
+        self.gh_repo_edit.setPlaceholderText(GITHUB_REPO_NAME)
         self.auto_update_check = QCheckBox(self.translator.t("auto_check_updates"))
         u_form.addRow("GitHub Owner", self.gh_owner_edit)
         u_form.addRow("Repository Name", self.gh_repo_edit)
@@ -523,8 +531,8 @@ class SettingsView(QWidget):
     def _save_update_settings(self) -> None:
         if self.update_service is None:
             return
-        owner = self.gh_owner_edit.text().strip()
-        repo = self.gh_repo_edit.text().strip() or "AL-Study-Manager"
+        owner = self.gh_owner_edit.text().strip() or GITHUB_REPO_OWNER
+        repo = self.gh_repo_edit.text().strip() or GITHUB_REPO_NAME
         self.update_service.set_repo_config(owner, repo, self.auto_update_check.isChecked())
         self.refresh()
         QMessageBox.information(
@@ -536,8 +544,8 @@ class SettingsView(QWidget):
     def _check_updates_now(self) -> None:
         if self.update_service is None:
             return
-        owner = self.gh_owner_edit.text().strip()
-        repo = self.gh_repo_edit.text().strip() or "AL-Study-Manager"
+        owner = self.gh_owner_edit.text().strip() or GITHUB_REPO_OWNER
+        repo = self.gh_repo_edit.text().strip() or GITHUB_REPO_NAME
         self.update_service.set_repo_config(owner, repo, self.auto_update_check.isChecked())
         if self._update_worker is not None and self._update_worker.isRunning():
             return

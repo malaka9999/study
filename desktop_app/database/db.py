@@ -192,6 +192,27 @@ class DatabaseManager:
                     (key, value, now),
                 )
 
+            # Safely migrate legacy unconfigured GitHub updater defaults without touching custom user overrides
+            row_owner = conn.execute("SELECT value FROM settings WHERE key = 'github_repo_owner'").fetchone()
+            row_repo = conn.execute("SELECT value FROM settings WHERE key = 'github_repo_name'").fetchone()
+            cur_owner = str(row_owner["value"]).strip() if row_owner and row_owner["value"] is not None else ""
+            cur_repo = str(row_repo["value"]).strip() if row_repo and row_repo["value"] is not None else ""
+            if not cur_owner and GITHUB_REPO_OWNER:
+                conn.execute(
+                    "UPDATE settings SET value = ?, updated_at = ? WHERE key = 'github_repo_owner'",
+                    (GITHUB_REPO_OWNER, now),
+                )
+                if cur_repo in ("", "AL-Study-Manager") and GITHUB_REPO_NAME:
+                    conn.execute(
+                        "UPDATE settings SET value = ?, updated_at = ? WHERE key = 'github_repo_name'",
+                        (GITHUB_REPO_NAME, now),
+                    )
+            elif not cur_repo and GITHUB_REPO_NAME:
+                conn.execute(
+                    "UPDATE settings SET value = ?, updated_at = ? WHERE key = 'github_repo_name'",
+                    (GITHUB_REPO_NAME, now),
+                )
+
             conn.execute(
                 """
                 INSERT INTO settings (key, value, updated_at)

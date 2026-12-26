@@ -11,8 +11,8 @@ APP_VERSION = "2.0.0"
 APP_AUTHOR = "A/L Study Manager Desktop"
 
 # GitHub Releases auto-update defaults (override anytime inside Settings -> Software Updates)
-GITHUB_REPO_OWNER = ""
-GITHUB_REPO_NAME = "AL-Study-Manager"
+GITHUB_REPO_OWNER = "malaka9999"
+GITHUB_REPO_NAME = "study"
 UPDATE_CHECK_COOLDOWN_HOURS = 12
 
 

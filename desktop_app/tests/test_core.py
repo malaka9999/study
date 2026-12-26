@@ -562,6 +562,11 @@ class TestALStudyManagerCore(unittest.TestCase):
                     raise val
                 return FakeResp(val)
 
+        from config import APP_VERSION, GITHUB_REPO_NAME, GITHUB_REPO_OWNER
+        self.assertEqual(APP_VERSION, "2.0.0")
+        self.assertEqual(GITHUB_REPO_OWNER, "malaka9999")
+        self.assertEqual(GITHUB_REPO_NAME, "study")
+
         opener = FakeOpener()
         svc = UpdateService(
             self.db,
@@ -570,25 +575,35 @@ class TestALStudyManagerCore(unittest.TestCase):
             opener=opener,
         )
 
-        # Unconfigured owner skips silently without error
-        info, status = svc.check_for_update(force=True)
-        self.assertIsNone(info)
-        self.assertIn("configure", status.lower())
-
-        svc.set_repo_config("studentdev", "AL-Study-Manager", True)
-        api_url = "https://api.github.com/repos/studentdev/AL-Study-Manager/releases/latest"
-        setup_url = "https://github.com/studentdev/AL-Study-Manager/releases/download/v2.1.0/ALStudyManager-Setup-2.1.0.exe"
+        # Default configuration points directly to https://api.github.com/repos/malaka9999/study/releases/latest
+        self.assertEqual(svc.get_repo_config(), ("malaka9999", "study"))
+        api_url = "https://api.github.com/repos/malaka9999/study/releases/latest"
+        setup_url = "https://github.com/malaka9999/study/releases/download/v2.1.0/ALStudyManager-Setup-2.1.0.exe"
         sha_url = f"{setup_url}.sha256"
+
+        # Legacy unconfigured DB defaults migrate safely to malaka9999/study while preserving study data
+        with self.db.transaction() as conn:
+            conn.execute("UPDATE settings SET value = '' WHERE key = 'github_repo_owner'")
+            conn.execute("UPDATE settings SET value = 'AL-Study-Manager' WHERE key = 'github_repo_name'")
+        migrated_db = DatabaseManager(self.db.db_path)
+        migrated_svc = UpdateService(migrated_db, updates_dir=Path(self.tmp.name) / "updates", opener=opener)
+        self.assertEqual(migrated_svc.get_repo_config(), ("malaka9999", "study"))
+        self.assertGreaterEqual(len(migrated_db.connect().execute("SELECT id FROM subjects").fetchall()), 4)
 
         release_payload = {
             "tag_name": "v2.1.0",
             "name": "A/L Study Manager v2.1.0",
             "body": "Performance upgrades and bug fixes.",
             "published_at": "2026-12-25T10:00:00Z",
-            "html_url": "https://github.com/studentdev/AL-Study-Manager/releases/tag/v2.1.0",
+            "html_url": "https://github.com/malaka9999/study/releases/tag/v2.1.0",
             "draft": False,
             "prerelease": False,
             "assets": [
+                {
+                    "name": "other-setup-helper.exe",
+                    "browser_download_url": "https://github.com/malaka9999/study/releases/download/v2.1.0/other-setup-helper.exe",
+                    "size": 1024,
+                },
                 {
                     "name": "ALStudyManager-Setup-2.1.0.exe",
                     "browser_download_url": setup_url,
@@ -605,10 +620,11 @@ class TestALStudyManagerCore(unittest.TestCase):
         opener.responses[sha_url] = f"{good_sha}  ALStudyManager-Setup-2.1.0.exe\n".encode("ascii")
         opener.responses[setup_url] = fake_payload
 
-        # Finds newer version + companion SHA-256
+        # Finds newer version + selects exact ALStudyManager-Setup-2.1.0.exe + companion SHA-256
         info, status = svc.check_for_update(force=True)
         self.assertIsNotNone(info)
         self.assertEqual(info.latest_version, "2.1.0")
+        self.assertEqual(info.installer_name, "ALStudyManager-Setup-2.1.0.exe")
         self.assertEqual(info.sha256_expected, good_sha)
         self.assertIn("2.1.0", status)
 
