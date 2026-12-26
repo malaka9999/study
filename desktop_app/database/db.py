@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from config import (
     BACKUPS_DIR,
@@ -33,6 +34,21 @@ def generate_id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:10]}"
 
 
+class _ManagedConnection(sqlite3.Connection):
+    """SQLite connection subclass that unregisters itself from DatabaseManager on close."""
+
+    _on_close_cb: Callable[[sqlite3.Connection], None] | None = None
+
+    def close(self) -> None:
+        cb = getattr(self, "_on_close_cb", None)
+        self._on_close_cb = None
+        try:
+            super().close()
+        finally:
+            if cb is not None:
+                cb(self)
+
+
 class DatabaseManager:
     """Manages SQLite connections, safe migrations, transactions, and sync queueing."""
 
@@ -40,15 +56,50 @@ class DatabaseManager:
         self.db_path = Path(db_path) if db_path else DB_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.last_migration_backup: Path | None = None
+        self._conn_lock = threading.Lock()
+        self._open_connections: set[sqlite3.Connection] = set()
         self.initialize()
 
+    def _unregister_connection(self, conn: sqlite3.Connection) -> None:
+        with self._conn_lock:
+            self._open_connections.discard(conn)
+
+    @property
+    def open_connection_count(self) -> int:
+        with self._conn_lock:
+            return len(self._open_connections)
+
     def connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=15.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON;")
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA synchronous = NORMAL;")
+        conn = sqlite3.connect(str(self.db_path), timeout=15.0, factory=_ManagedConnection)
+        conn._on_close_cb = self._unregister_connection
+        with self._conn_lock:
+            self._open_connections.add(conn)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON;")
+            conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute("PRAGMA synchronous = NORMAL;")
+        except Exception:
+            conn.close()
+            raise
         return conn
+
+    def close(self) -> None:
+        """Close any remaining open SQLite connections tracked by this DatabaseManager."""
+        with self._conn_lock:
+            remaining = list(self._open_connections)
+            self._open_connections.clear()
+        for conn in remaining:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+
+    def __enter__(self) -> DatabaseManager:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -75,12 +126,14 @@ class DatabaseManager:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         backup_path = backup_dir / f"pre_migration_v{SCHEMA_VERSION}_{stamp}.db"
         src = sqlite3.connect(str(self.db_path), timeout=15.0)
-        dst = sqlite3.connect(str(backup_path), timeout=15.0)
         try:
-            src.backup(dst)
-            self.last_migration_backup = backup_path
+            dst = sqlite3.connect(str(backup_path), timeout=15.0)
+            try:
+                src.backup(dst)
+                self.last_migration_backup = backup_path
+            finally:
+                dst.close()
         finally:
-            dst.close()
             src.close()
 
     def _needs_migration(self, conn: sqlite3.Connection) -> bool:

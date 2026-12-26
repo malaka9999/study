@@ -198,6 +198,24 @@ class UpdateService:
         self.updates_dir.mkdir(parents=True, exist_ok=True)
         self._opener = opener or urllib.request.build_opener(_TrustedRedirectHandler())
 
+    def close(self) -> None:
+        """Release HTTP opener resources and close any remaining SQLite connections on the manager."""
+        opener_close = getattr(self._opener, "close", None)
+        if callable(opener_close):
+            try:
+                opener_close()
+            except Exception:
+                pass
+        db_close = getattr(self.db, "close", None)
+        if callable(db_close):
+            db_close()
+
+    def __enter__(self) -> UpdateService:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
     def get_repo_config(self) -> tuple[str, str]:
         owner = (self.settings.get("github_repo_owner", GITHUB_REPO_OWNER) or "").strip() or GITHUB_REPO_OWNER
         repo = (self.settings.get("github_repo_name", GITHUB_REPO_NAME) or "").strip() or GITHUB_REPO_NAME

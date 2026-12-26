@@ -22,11 +22,13 @@ class BackupService:
         backup_path = target_dir / f"al_study_manager_backup_{timestamp}.db"
 
         src = self.db.connect()
-        dst = sqlite3.connect(str(backup_path))
         try:
-            src.backup(dst)
+            dst = sqlite3.connect(str(backup_path))
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
         finally:
-            dst.close()
             src.close()
         return backup_path
 

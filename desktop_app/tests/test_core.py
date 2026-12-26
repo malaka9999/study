@@ -40,6 +40,8 @@ class TestALStudyManagerCore(unittest.TestCase):
         self.sync_queue = SyncQueueRepository(self.db)
 
     def tearDown(self) -> None:
+        if hasattr(self, "db") and self.db is not None:
+            self.db.close()
         self.tmp.cleanup()
 
     def test_default_subjects_seeded(self) -> None:
@@ -185,29 +187,31 @@ class TestALStudyManagerCore(unittest.TestCase):
 
         old_db = Path(self.tmp.name) / "legacy_v1.db"
         conn = sqlite3.connect(str(old_db))
-        conn.executescript(
-            """
-            CREATE TABLE subjects (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, parent_group TEXT DEFAULT '', color_hex TEXT DEFAULT '#2563EB', sort_order INTEGER DEFAULT 0, is_active INTEGER DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-            CREATE TABLE tasks (id TEXT PRIMARY KEY, subject_id TEXT, title TEXT NOT NULL, description TEXT DEFAULT '', task_date TEXT NOT NULL, priority TEXT DEFAULT 'Medium', is_completed INTEGER DEFAULT 0, completed_at TEXT, reminder_time TEXT DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-            CREATE TABLE classes (id TEXT PRIMARY KEY, class_name TEXT NOT NULL, subject_id TEXT, teacher_name TEXT DEFAULT '', day_of_week TEXT NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL, meeting_url TEXT DEFAULT '', reminder_minutes INTEGER DEFAULT 15, is_active INTEGER DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-            CREATE TABLE timetable (id TEXT PRIMARY KEY, day_of_week TEXT NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL, subject_id TEXT, title TEXT NOT NULL, notes TEXT DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-            CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
-            INSERT INTO subjects VALUES ('s1', 'Pure Mathematics', 'Combined Mathematics', '#2563EB', 1, 1, '2026-01-01', '2026-01-01');
-            INSERT INTO tasks VALUES ('t1', 's1', 'Legacy Task', 'Keep me', '2026-02-01', 'High', 0, NULL, '', '2026-01-01', '2026-01-01');
-            """
-        )
-        conn.commit()
-        conn.close()
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE subjects (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, parent_group TEXT DEFAULT '', color_hex TEXT DEFAULT '#2563EB', sort_order INTEGER DEFAULT 0, is_active INTEGER DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                CREATE TABLE tasks (id TEXT PRIMARY KEY, subject_id TEXT, title TEXT NOT NULL, description TEXT DEFAULT '', task_date TEXT NOT NULL, priority TEXT DEFAULT 'Medium', is_completed INTEGER DEFAULT 0, completed_at TEXT, reminder_time TEXT DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                CREATE TABLE classes (id TEXT PRIMARY KEY, class_name TEXT NOT NULL, subject_id TEXT, teacher_name TEXT DEFAULT '', day_of_week TEXT NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL, meeting_url TEXT DEFAULT '', reminder_minutes INTEGER DEFAULT 15, is_active INTEGER DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                CREATE TABLE timetable (id TEXT PRIMARY KEY, day_of_week TEXT NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL, subject_id TEXT, title TEXT NOT NULL, notes TEXT DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+                INSERT INTO subjects VALUES ('s1', 'Pure Mathematics', 'Combined Mathematics', '#2563EB', 1, 1, '2026-01-01', '2026-01-01');
+                INSERT INTO tasks VALUES ('t1', 's1', 'Legacy Task', 'Keep me', '2026-02-01', 'High', 0, NULL, '', '2026-01-01', '2026-01-01');
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
 
-        migrated = DatabaseManager(old_db)
-        self.assertIsNotNone(migrated.last_migration_backup)
-        self.assertTrue(migrated.last_migration_backup.exists())
+        with DatabaseManager(old_db) as migrated:
+            self.assertIsNotNone(migrated.last_migration_backup)
+            self.assertTrue(migrated.last_migration_backup.exists())
 
-        task = TaskRepository(migrated).get_by_id("t1")
-        self.assertIsNotNone(task)
-        self.assertEqual(task["title"], "Legacy Task")
-        self.assertIn("google_event_id", task)
-        self.assertIn("sync_status", task)
+            task = TaskRepository(migrated).get_by_id("t1")
+            self.assertIsNotNone(task)
+            self.assertEqual(task["title"], "Legacy Task")
+            self.assertIn("google_event_id", task)
+            self.assertIn("sync_status", task)
 
     def test_calendar_crud_and_recurrence_materialization(self) -> None:
         from database.repositories import CalendarEventRepository
@@ -568,120 +572,124 @@ class TestALStudyManagerCore(unittest.TestCase):
         self.assertEqual(GITHUB_REPO_NAME, "study")
 
         opener = FakeOpener()
-        svc = UpdateService(
+        with UpdateService(
             self.db,
             current_version="2.0.0",
             updates_dir=Path(self.tmp.name) / "updates",
             opener=opener,
-        )
+        ) as svc:
+            # Default configuration points directly to https://api.github.com/repos/malaka9999/study/releases/latest
+            self.assertEqual(svc.get_repo_config(), ("malaka9999", "study"))
+            api_url = "https://api.github.com/repos/malaka9999/study/releases/latest"
+            setup_url = "https://github.com/malaka9999/study/releases/download/v2.1.0/ALStudyManager-Setup-2.1.0.exe"
+            sha_url = f"{setup_url}.sha256"
 
-        # Default configuration points directly to https://api.github.com/repos/malaka9999/study/releases/latest
-        self.assertEqual(svc.get_repo_config(), ("malaka9999", "study"))
-        api_url = "https://api.github.com/repos/malaka9999/study/releases/latest"
-        setup_url = "https://github.com/malaka9999/study/releases/download/v2.1.0/ALStudyManager-Setup-2.1.0.exe"
-        sha_url = f"{setup_url}.sha256"
+            # Legacy unconfigured DB defaults migrate safely to malaka9999/study while preserving study data
+            with self.db.transaction() as conn:
+                conn.execute("UPDATE settings SET value = '' WHERE key = 'github_repo_owner'")
+                conn.execute("UPDATE settings SET value = 'AL-Study-Manager' WHERE key = 'github_repo_name'")
+            with DatabaseManager(self.db.db_path) as migrated_db:
+                with UpdateService(migrated_db, updates_dir=Path(self.tmp.name) / "updates", opener=opener) as migrated_svc:
+                    self.assertEqual(migrated_svc.get_repo_config(), ("malaka9999", "study"))
+                    with migrated_db.transaction() as conn:
+                        subject_rows = conn.execute("SELECT id FROM subjects").fetchall()
+                    self.assertGreaterEqual(len(subject_rows), 4)
+                self.assertEqual(migrated_db.open_connection_count, 0)
 
-        # Legacy unconfigured DB defaults migrate safely to malaka9999/study while preserving study data
-        with self.db.transaction() as conn:
-            conn.execute("UPDATE settings SET value = '' WHERE key = 'github_repo_owner'")
-            conn.execute("UPDATE settings SET value = 'AL-Study-Manager' WHERE key = 'github_repo_name'")
-        migrated_db = DatabaseManager(self.db.db_path)
-        migrated_svc = UpdateService(migrated_db, updates_dir=Path(self.tmp.name) / "updates", opener=opener)
-        self.assertEqual(migrated_svc.get_repo_config(), ("malaka9999", "study"))
-        self.assertGreaterEqual(len(migrated_db.connect().execute("SELECT id FROM subjects").fetchall()), 4)
+            release_payload = {
+                "tag_name": "v2.1.0",
+                "name": "A/L Study Manager v2.1.0",
+                "body": "Performance upgrades and bug fixes.",
+                "published_at": "2026-12-25T10:00:00Z",
+                "html_url": "https://github.com/malaka9999/study/releases/tag/v2.1.0",
+                "draft": False,
+                "prerelease": False,
+                "assets": [
+                    {
+                        "name": "other-setup-helper.exe",
+                        "browser_download_url": "https://github.com/malaka9999/study/releases/download/v2.1.0/other-setup-helper.exe",
+                        "size": 1024,
+                    },
+                    {
+                        "name": "ALStudyManager-Setup-2.1.0.exe",
+                        "browser_download_url": setup_url,
+                        "size": len(fake_payload),
+                    },
+                    {
+                        "name": "ALStudyManager-Setup-2.1.0.exe.sha256",
+                        "browser_download_url": sha_url,
+                        "size": 96,
+                    },
+                ],
+            }
+            opener.responses[api_url] = json.dumps(release_payload).encode("utf-8")
+            opener.responses[sha_url] = f"{good_sha}  ALStudyManager-Setup-2.1.0.exe\n".encode("ascii")
+            opener.responses[setup_url] = fake_payload
 
-        release_payload = {
-            "tag_name": "v2.1.0",
-            "name": "A/L Study Manager v2.1.0",
-            "body": "Performance upgrades and bug fixes.",
-            "published_at": "2026-12-25T10:00:00Z",
-            "html_url": "https://github.com/malaka9999/study/releases/tag/v2.1.0",
-            "draft": False,
-            "prerelease": False,
-            "assets": [
-                {
-                    "name": "other-setup-helper.exe",
-                    "browser_download_url": "https://github.com/malaka9999/study/releases/download/v2.1.0/other-setup-helper.exe",
-                    "size": 1024,
-                },
-                {
-                    "name": "ALStudyManager-Setup-2.1.0.exe",
-                    "browser_download_url": setup_url,
-                    "size": len(fake_payload),
-                },
-                {
-                    "name": "ALStudyManager-Setup-2.1.0.exe.sha256",
-                    "browser_download_url": sha_url,
-                    "size": 96,
-                },
-            ],
-        }
-        opener.responses[api_url] = json.dumps(release_payload).encode("utf-8")
-        opener.responses[sha_url] = f"{good_sha}  ALStudyManager-Setup-2.1.0.exe\n".encode("ascii")
-        opener.responses[setup_url] = fake_payload
+            # Finds newer version + selects exact ALStudyManager-Setup-2.1.0.exe + companion SHA-256
+            info, status = svc.check_for_update(force=True)
+            self.assertIsNotNone(info)
+            self.assertEqual(info.latest_version, "2.1.0")
+            self.assertEqual(info.installer_name, "ALStudyManager-Setup-2.1.0.exe")
+            self.assertEqual(info.sha256_expected, good_sha)
+            self.assertIn("2.1.0", status)
 
-        # Finds newer version + selects exact ALStudyManager-Setup-2.1.0.exe + companion SHA-256
-        info, status = svc.check_for_update(force=True)
-        self.assertIsNotNone(info)
-        self.assertEqual(info.latest_version, "2.1.0")
-        self.assertEqual(info.installer_name, "ALStudyManager-Setup-2.1.0.exe")
-        self.assertEqual(info.sha256_expected, good_sha)
-        self.assertIn("2.1.0", status)
+            # Download with progress tracking + atomic file write + verification
+            seen_progress: list[tuple[int, int]] = []
+            downloaded = svc.download_installer(info, progress_cb=lambda d, t: seen_progress.append((d, t)))
+            self.assertTrue(downloaded.exists())
+            self.assertGreater(len(seen_progress), 0)
+            self.assertEqual(seen_progress[-1][0], len(fake_payload))
+            ok, _ = verify_installer(downloaded, info.sha256_expected)
+            self.assertTrue(ok)
 
-        # Download with progress tracking + atomic file write + verification
-        seen_progress: list[tuple[int, int]] = []
-        downloaded = svc.download_installer(info, progress_cb=lambda d, t: seen_progress.append((d, t)))
-        self.assertTrue(downloaded.exists())
-        self.assertGreater(len(seen_progress), 0)
-        self.assertEqual(seen_progress[-1][0], len(fake_payload))
-        ok, _ = verify_installer(downloaded, info.sha256_expected)
-        self.assertTrue(ok)
+            # Cancel mid-download cleans up .part file
+            with self.assertRaises(UpdateError):
+                svc.download_installer(info, cancel_check=lambda: True)
+            self.assertFalse((svc.updates_dir / f"{info.installer_name}.part").exists())
 
-        # Cancel mid-download cleans up .part file
-        with self.assertRaises(UpdateError):
-            svc.download_installer(info, cancel_check=lambda: True)
-        self.assertFalse((svc.updates_dir / f"{info.installer_name}.part").exists())
+            # Dismissed version is skipped on non-forced startup check, shown on force=True
+            svc.dismiss_version("2.1.0")
+            svc.settings.set("update_last_checked_at", "")  # bypass cooldown
+            info_skipped, _ = svc.check_for_update(force=False)
+            self.assertIsNone(info_skipped)
+            info_forced, _ = svc.check_for_update(force=True)
+            self.assertIsNotNone(info_forced)
 
-        # Dismissed version is skipped on non-forced startup check, shown on force=True
-        svc.dismiss_version("2.1.0")
-        svc.settings.set("update_last_checked_at", "")  # bypass cooldown
-        info_skipped, _ = svc.check_for_update(force=False)
-        self.assertIsNone(info_skipped)
-        info_forced, _ = svc.check_for_update(force=True)
-        self.assertIsNotNone(info_forced)
+            # Fallback to release body SHA-256 when companion asset missing
+            release_no_sha_asset = {
+                **release_payload,
+                "assets": [release_payload["assets"][0]],
+                "body": f"Release notes\nSHA-256: {good_sha}\n",
+            }
+            opener.responses[api_url] = json.dumps(release_no_sha_asset).encode("utf-8")
+            info_body_sha, _ = svc.check_for_update(force=True)
+            self.assertIsNotNone(info_body_sha)
+            self.assertEqual(info_body_sha.sha256_expected, good_sha)
 
-        # Fallback to release body SHA-256 when companion asset missing
-        release_no_sha_asset = {
-            **release_payload,
-            "assets": [release_payload["assets"][0]],
-            "body": f"Release notes\nSHA-256: {good_sha}\n",
-        }
-        opener.responses[api_url] = json.dumps(release_no_sha_asset).encode("utf-8")
-        info_body_sha, _ = svc.check_for_update(force=True)
-        self.assertIsNotNone(info_body_sha)
-        self.assertEqual(info_body_sha.sha256_expected, good_sha)
+            # Up-to-date release returns None
+            opener.responses[api_url] = json.dumps({**release_payload, "tag_name": "v2.0.0"}).encode("utf-8")
+            info_same, status_same = svc.check_for_update(force=True)
+            self.assertIsNone(info_same)
+            self.assertIn("latest", status_same.lower())
 
-        # Up-to-date release returns None
-        opener.responses[api_url] = json.dumps({**release_payload, "tag_name": "v2.0.0"}).encode("utf-8")
-        info_same, status_same = svc.check_for_update(force=True)
-        self.assertIsNone(info_same)
-        self.assertIn("latest", status_same.lower())
+            # HTTP 404, 403, and offline URLError degrade gracefully
+            opener.responses[api_url] = urllib.error.HTTPError(api_url, 404, "Not Found", {}, None)
+            info_404, msg_404 = svc.check_for_update(force=True)
+            self.assertIsNone(info_404)
+            self.assertIn("no published", msg_404.lower())
 
-        # HTTP 404, 403, and offline URLError degrade gracefully
-        opener.responses[api_url] = urllib.error.HTTPError(api_url, 404, "Not Found", {}, None)
-        info_404, msg_404 = svc.check_for_update(force=True)
-        self.assertIsNone(info_404)
-        self.assertIn("no published", msg_404.lower())
+            opener.responses[api_url] = urllib.error.HTTPError(api_url, 403, "Rate limit", {}, None)
+            info_403, msg_403 = svc.check_for_update(force=True)
+            self.assertIsNone(info_403)
+            self.assertIn("rate limit", msg_403.lower())
 
-        opener.responses[api_url] = urllib.error.HTTPError(api_url, 403, "Rate limit", {}, None)
-        info_403, msg_403 = svc.check_for_update(force=True)
-        self.assertIsNone(info_403)
-        self.assertIn("rate limit", msg_403.lower())
+            opener.responses[api_url] = urllib.error.URLError("offline")
+            info_off, msg_off = svc.check_for_update(force=True)
+            self.assertIsNone(info_off)
+            self.assertIn("internet", msg_off.lower())
 
-        opener.responses[api_url] = urllib.error.URLError("offline")
-        info_off, msg_off = svc.check_for_update(force=True)
-        self.assertIsNone(info_off)
-        self.assertIn("internet", msg_off.lower())
+        self.assertEqual(self.db.open_connection_count, 0)
 
         # Translations include updater labels
         from i18n.translations import TRANSLATIONS

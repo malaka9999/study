@@ -414,6 +414,8 @@ class MainWindow(QMainWindow):
             )
             return
         self._allow_close = True
+        self.update_service.close()
+        self.db.close()
         if self.tray.isVisible():
             self.tray.hide()
         QTimer.singleShot(150, QApplication.quit)
@@ -421,6 +423,8 @@ class MainWindow(QMainWindow):
     def _force_quit(self) -> None:
         self.timer_window.persist_if_active()
         self._allow_close = True
+        self.update_service.close()
+        self.db.close()
         QApplication.quit()
 
     def closeEvent(self, event: QCloseEvent) -> None:
@@ -431,4 +435,6 @@ class MainWindow(QMainWindow):
             self.hide()
             self._show_notification(APP_NAME, "Running in background for local study reminders.")
             return
+        self.update_service.close()
+        self.db.close()
         event.accept()
