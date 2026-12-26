@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QListWidget,
     QMessageBox,
     QPushButton,
@@ -27,11 +28,14 @@ from i18n.translations import Translator
 from services.backup_service import BackupService
 from services.google_calendar_service import GoogleCalendarError, GoogleCalendarService
 from services.sync_service import SyncService
+from services.update_service import UpdateInfo, UpdateService
+from ui.update_dialog import UpdateCheckWorker, UpdateDialog
 
 
 class SettingsView(QWidget):
     settings_changed = Signal()
     open_csv_requested = Signal()
+    install_update_requested = Signal(str)
 
     def __init__(
         self,
@@ -41,6 +45,7 @@ class SettingsView(QWidget):
         sync_service: SyncService,
         google_service: GoogleCalendarService,
         translator: Translator,
+        update_service: UpdateService | None = None,
     ) -> None:
         super().__init__()
         self.settings_repo = settings_repo
@@ -49,6 +54,8 @@ class SettingsView(QWidget):
         self.sync_service = sync_service
         self.google_service = google_service
         self.translator = translator
+        self.update_service = update_service
+        self._update_worker: UpdateCheckWorker | None = None
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -247,6 +254,57 @@ class SettingsView(QWidget):
         dv.addWidget(self.sync_info_lbl)
         layout.addWidget(data_card)
 
+        # === SOFTWARE UPDATES (GITHUB RELEASES) CARD ===
+        upd_card = QFrame()
+        upd_card.setObjectName("card")
+        uv = QVBoxLayout(upd_card)
+        uv.setContentsMargins(20, 18, 20, 18)
+        uv.setSpacing(10)
+
+        u_hdr = QHBoxLayout()
+        self.upd_title_lbl = QLabel(self.translator.t("updates_title"))
+        self.upd_title_lbl.setObjectName("sectionTitle")
+        self.upd_ver_badge = QLabel(f"v{APP_VERSION}")
+        self.upd_ver_badge.setObjectName("statusBadge")
+        u_hdr.addWidget(self.upd_title_lbl)
+        u_hdr.addStretch(1)
+        u_hdr.addWidget(self.upd_ver_badge)
+        uv.addLayout(u_hdr)
+
+        self.upd_status_lbl = QLabel(
+            "Checks published GitHub Releases on startup and verifies installers with SHA-256."
+        )
+        self.upd_status_lbl.setWordWrap(True)
+        self.upd_status_lbl.setObjectName("mutedText")
+        uv.addWidget(self.upd_status_lbl)
+
+        u_form = QFormLayout()
+        u_form.setSpacing(8)
+        self.gh_owner_edit = QLineEdit()
+        self.gh_owner_edit.setPlaceholderText("e.g. your-github-username")
+        self.gh_repo_edit = QLineEdit()
+        self.gh_repo_edit.setPlaceholderText("AL-Study-Manager")
+        self.auto_update_check = QCheckBox(self.translator.t("auto_check_updates"))
+        u_form.addRow("GitHub Owner", self.gh_owner_edit)
+        u_form.addRow("Repository Name", self.gh_repo_edit)
+        u_form.addRow("Startup Check", self.auto_update_check)
+        uv.addLayout(u_form)
+
+        u_btns = QHBoxLayout()
+        u_btns.setSpacing(10)
+        self.save_upd_btn = QPushButton("Save Update Settings")
+        self.save_upd_btn.setObjectName("secondaryButton")
+        self.save_upd_btn.clicked.connect(self._save_update_settings)
+
+        self.check_upd_btn = QPushButton(self.translator.t("check_updates"))
+        self.check_upd_btn.setObjectName("primaryButton")
+        self.check_upd_btn.clicked.connect(self._check_updates_now)
+        u_btns.addWidget(self.save_upd_btn)
+        u_btns.addWidget(self.check_upd_btn)
+        u_btns.addStretch(1)
+        uv.addLayout(u_btns)
+        layout.addWidget(upd_card)
+
         # === APPLICATION INFO ===
         info_card = QFrame()
         info_card.setObjectName("subtlePanel")
@@ -331,6 +389,19 @@ class SettingsView(QWidget):
         self.sync_info_lbl.setText(
             f"Local Sync Queue: {status['pending_count']} pending change(s) · Mode: {status['mode']}"
         )
+
+        self.upd_title_lbl.setText(self.translator.t("updates_title"))
+        self.check_upd_btn.setText(self.translator.t("check_updates"))
+        self.auto_update_check.setText(self.translator.t("auto_check_updates"))
+        if self.update_service is not None:
+            owner, repo = self.update_service.get_repo_config()
+            self.gh_owner_edit.setText(owner)
+            self.gh_repo_edit.setText(repo)
+            self.auto_update_check.setChecked(self.update_service.is_auto_check_enabled())
+            last_checked = self.settings_repo.get("update_last_checked_at", "")
+            last_txt = f"Last checked: {last_checked}" if last_checked else "Last checked: Not yet checked"
+            repo_txt = f"{owner}/{repo}" if owner and repo else "Repository owner not configured yet"
+            self.upd_status_lbl.setText(f"Source: {repo_txt} · {last_txt}")
 
     def _select_credentials(self) -> None:
         file_path, _ = QFileDialog.getOpenFileName(
@@ -448,3 +519,41 @@ class SettingsView(QWidget):
                 QMessageBox.information(self, "Restored", "Database restored successfully.")
             except Exception as exc:
                 QMessageBox.warning(self, "Restore Error", str(exc))
+
+    def _save_update_settings(self) -> None:
+        if self.update_service is None:
+            return
+        owner = self.gh_owner_edit.text().strip()
+        repo = self.gh_repo_edit.text().strip() or "AL-Study-Manager"
+        self.update_service.set_repo_config(owner, repo, self.auto_update_check.isChecked())
+        self.refresh()
+        QMessageBox.information(
+            self,
+            self.translator.t("updates_title"),
+            "Update settings saved. Startup checks use public GitHub Releases.",
+        )
+
+    def _check_updates_now(self) -> None:
+        if self.update_service is None:
+            return
+        owner = self.gh_owner_edit.text().strip()
+        repo = self.gh_repo_edit.text().strip() or "AL-Study-Manager"
+        self.update_service.set_repo_config(owner, repo, self.auto_update_check.isChecked())
+        if self._update_worker is not None and self._update_worker.isRunning():
+            return
+        self.check_upd_btn.setEnabled(False)
+        self.upd_status_lbl.setText("Checking GitHub Releases for a newer version...")
+        self._update_worker = UpdateCheckWorker(self.update_service, force=True)
+        self._update_worker.completed.connect(self._on_update_check_done)
+        self._update_worker.start()
+
+    def _on_update_check_done(self, info: object, status: str) -> None:
+        self.check_upd_btn.setEnabled(True)
+        self.refresh()
+        self.upd_status_lbl.setText(status)
+        if isinstance(info, UpdateInfo):
+            dlg = UpdateDialog(info, self.update_service, self.translator, parent=self)
+            dlg.install_requested.connect(self.install_update_requested.emit)
+            dlg.exec()
+        else:
+            QMessageBox.information(self, self.translator.t("updates_title"), status)

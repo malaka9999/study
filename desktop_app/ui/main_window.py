@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QIcon
 from PySide6.QtWidgets import (
@@ -11,6 +13,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMenu,
+    QMessageBox,
     QPushButton,
     QStackedWidget,
     QStyle,
@@ -39,6 +42,7 @@ from services.google_calendar_service import GoogleCalendarService
 from services.notification_service import NotificationService
 from services.pdf_service import PdfService
 from services.sync_service import SyncService
+from services.update_service import UpdateError, UpdateInfo, UpdateService
 from ui.calendar_view import CalendarView
 from ui.classes_view import ClassesView
 from ui.csv_view import CsvView
@@ -49,6 +53,7 @@ from ui.styles import get_stylesheet
 from ui.tasks_view import TasksView
 from ui.timer_fullscreen import FullscreenTimerWindow
 from ui.tracker_view import TrackerView
+from ui.update_dialog import UpdateCheckWorker, UpdateDialog
 
 
 class MainWindow(QMainWindow):
@@ -73,6 +78,9 @@ class MainWindow(QMainWindow):
         self.pdf_service = PdfService()
         self.sync_service = SyncService(db)
         self.google_service = GoogleCalendarService(db)
+        self.update_service = UpdateService(db)
+        self._startup_update_worker: UpdateCheckWorker | None = None
+        self._manual_update_worker: UpdateCheckWorker | None = None
 
         self.setWindowTitle(APP_NAME)
         self.resize(1340, 820)
@@ -84,6 +92,7 @@ class MainWindow(QMainWindow):
         self._setup_tray()
         self._setup_notifications()
         self._switch_page("dashboard")
+        QTimer.singleShot(2500, self._check_updates_on_startup)
 
     def _build_ui(self) -> None:
         # Outer light-blue background (#F5F8FF) framing a large white rounded shell
@@ -200,9 +209,11 @@ class MainWindow(QMainWindow):
             self.sync_service,
             self.google_service,
             self.translator,
+            update_service=self.update_service,
         )
         self.settings_view.settings_changed.connect(self._on_settings_changed)
         self.settings_view.open_csv_requested.connect(lambda: self._switch_page("csv"))
+        self.settings_view.install_update_requested.connect(self._install_downloaded_update)
 
         self.views: dict[str, QWidget] = {
             "dashboard": self.dashboard_view,
@@ -231,10 +242,13 @@ class MainWindow(QMainWindow):
         show_action.triggered.connect(self.showNormal)
         timer_action = QAction("Open Focus Timer", self)
         timer_action.triggered.connect(lambda: self._open_fullscreen_timer("", False))
+        update_action = QAction(self.translator.t("check_updates"), self)
+        update_action.triggered.connect(self._manual_check_updates)
         quit_action = QAction("Exit", self)
         quit_action.triggered.connect(self._force_quit)
         menu.addAction(show_action)
         menu.addAction(timer_action)
+        menu.addAction(update_action)
         menu.addSeparator()
         menu.addAction(quit_action)
         self.tray.setContextMenu(menu)
@@ -310,6 +324,55 @@ class MainWindow(QMainWindow):
         self.dashboard_view.refresh()
         self.calendar_view.refresh()
         self.tracker_view.refresh()
+
+    def _check_updates_on_startup(self) -> None:
+        if self._startup_update_worker is not None and self._startup_update_worker.isRunning():
+            return
+        self._startup_update_worker = UpdateCheckWorker(self.update_service, force=False)
+        self._startup_update_worker.completed.connect(self._on_startup_update_result)
+        self._startup_update_worker.start()
+
+    def _on_startup_update_result(self, info: object, _status: str) -> None:
+        if isinstance(info, UpdateInfo):
+            self._open_update_dialog(info)
+
+    def _manual_check_updates(self) -> None:
+        if self._manual_update_worker is not None and self._manual_update_worker.isRunning():
+            return
+        self._manual_update_worker = UpdateCheckWorker(self.update_service, force=True)
+        self._manual_update_worker.completed.connect(self._on_manual_update_result)
+        self._manual_update_worker.start()
+
+    def _on_manual_update_result(self, info: object, status: str) -> None:
+        self.showNormal()
+        self.activateWindow()
+        if isinstance(info, UpdateInfo):
+            self._open_update_dialog(info)
+        else:
+            QMessageBox.information(self, self.translator.t("updates_title"), status)
+
+    def _open_update_dialog(self, info: UpdateInfo) -> None:
+        dlg = UpdateDialog(info, self.update_service, self.translator, parent=self)
+        dlg.install_requested.connect(self._install_downloaded_update)
+        dlg.exec()
+
+    def _install_downloaded_update(self, installer_path_str: str) -> None:
+        installer_path = Path(installer_path_str)
+        self.timer_window.persist_if_active()
+        try:
+            self.update_service.launch_installer(installer_path)
+        except (UpdateError, OSError) as exc:
+            QMessageBox.warning(
+                self,
+                self.translator.t("updates_title"),
+                f"Could not launch the verified installer automatically:\n{exc}\n\n"
+                f"You can run it manually from:\n{installer_path}",
+            )
+            return
+        self._allow_close = True
+        if self.tray.isVisible():
+            self.tray.hide()
+        QTimer.singleShot(150, QApplication.quit)
 
     def _force_quit(self) -> None:
         self.timer_window.persist_if_active()

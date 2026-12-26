@@ -10,7 +10,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from config import BACKUPS_DIR, DB_PATH, DEFAULT_EXAM_DATE, DEFAULT_LANGUAGE, DEFAULT_SUBJECTS, DEFAULT_THEME
+from config import (
+    BACKUPS_DIR,
+    DB_PATH,
+    DEFAULT_EXAM_DATE,
+    DEFAULT_LANGUAGE,
+    DEFAULT_SUBJECTS,
+    DEFAULT_THEME,
+    GITHUB_REPO_NAME,
+    GITHUB_REPO_OWNER,
+)
 from database.schema import COLUMN_MIGRATIONS, SCHEMA_STATEMENTS, SCHEMA_VERSION
 
 
@@ -151,6 +160,11 @@ class DatabaseManager:
                 "google_connected_email": "",
                 "google_last_sync_at": "",
                 "google_calendar_id": "primary",
+                "update_auto_check": "true",
+                "github_repo_owner": GITHUB_REPO_OWNER,
+                "github_repo_name": GITHUB_REPO_NAME,
+                "update_dismissed_version": "",
+                "update_last_checked_at": "",
             }
             for key, value in defaults.items():
                 conn.execute(

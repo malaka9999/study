@@ -10,6 +10,11 @@ APP_NAME = "A/L Study Manager"
 APP_VERSION = "2.0.0"
 APP_AUTHOR = "A/L Study Manager Desktop"
 
+# GitHub Releases auto-update defaults (override anytime inside Settings -> Software Updates)
+GITHUB_REPO_OWNER = ""
+GITHUB_REPO_NAME = "AL-Study-Manager"
+UPDATE_CHECK_COOLDOWN_HOURS = 12
+
 
 def get_app_data_dir() -> Path:
     """Return a writable data directory that works for both source and PyInstaller EXE."""
@@ -47,11 +52,12 @@ BACKUPS_DIR = DATA_DIR / "backups"
 EXPORTS_DIR = DATA_DIR / "exports"
 LOGS_DIR = DATA_DIR / "logs"
 GOOGLE_DIR = DATA_DIR / "google"
+UPDATES_DIR = DATA_DIR / "updates"
 
 GOOGLE_CREDENTIALS_PATH = GOOGLE_DIR / "credentials.json"
 GOOGLE_TOKEN_PATH = GOOGLE_DIR / "token.json"
 
-for _directory in (PAPERS_DIR, BACKUPS_DIR, EXPORTS_DIR, LOGS_DIR, GOOGLE_DIR):
+for _directory in (PAPERS_DIR, BACKUPS_DIR, EXPORTS_DIR, LOGS_DIR, GOOGLE_DIR, UPDATES_DIR):
     _directory.mkdir(parents=True, exist_ok=True)
 
 DEFAULT_EXAM_DATE = "2027-08-02"

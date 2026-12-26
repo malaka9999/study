@@ -466,6 +466,227 @@ class TestALStudyManagerCore(unittest.TestCase):
         self.assertIn("--smoke-test", wf)
         self.assertIn("ALStudyManager.iss", wf)
 
+    def test_update_service_version_checksum_and_packaging(self) -> None:
+        import hashlib
+        import io
+        import json
+        import urllib.error
+        from services.update_service import (
+            UpdateError,
+            UpdateService,
+            build_upgrade_command,
+            extract_sha256_for_asset,
+            is_newer_version,
+            is_trusted_github_url,
+            parse_version,
+            verify_installer,
+        )
+
+        # Version comparison
+        self.assertEqual(parse_version("v2.1.0"), (2, 1, 0))
+        self.assertTrue(is_newer_version("v2.1.0", "2.0.0"))
+        self.assertTrue(is_newer_version("2.0.1", "2.0"))
+        self.assertFalse(is_newer_version("2.0.0", "2.0.0"))
+        self.assertFalse(is_newer_version("v1.9.9", "2.0.0"))
+
+        # Trusted HTTPS GitHub host enforcement
+        self.assertTrue(is_trusted_github_url("https://api.github.com/repos/u/r/releases/latest"))
+        self.assertTrue(is_trusted_github_url("https://github.com/u/r/releases/download/v2.1.0/Setup.exe"))
+        self.assertTrue(is_trusted_github_url("https://objects.githubusercontent.com/file"))
+        self.assertFalse(is_trusted_github_url("http://github.com/u/r/releases/download/v2.1.0/Setup.exe"))
+        self.assertFalse(is_trusted_github_url("https://evil.example.com/Setup.exe"))
+
+        # Fake installer payload with PE header ('MZ')
+        fake_payload = b"MZ" + (b"\x90" * 2048)
+        good_sha = hashlib.sha256(fake_payload).hexdigest()
+        bad_sha = "0" * 64
+
+        # Checksum extraction from .sha256 and SHA256SUMS.txt
+        self.assertEqual(
+            extract_sha256_for_asset(f"{good_sha}  ALStudyManager-Setup-2.1.0.exe\n", "ALStudyManager-Setup-2.1.0.exe"),
+            good_sha,
+        )
+        sums_txt = f"{bad_sha}  other.zip\n{good_sha}  ALStudyManager-Setup-2.1.0.exe\n"
+        self.assertEqual(extract_sha256_for_asset(sums_txt, "ALStudyManager-Setup-2.1.0.exe"), good_sha)
+        self.assertEqual(
+            extract_sha256_for_asset(f"SHA-256: {good_sha}", "ALStudyManager-Setup-2.1.0.exe"),
+            good_sha,
+        )
+
+        # verify_installer checks PE header, size, missing checksum, and SHA-256 match/mismatch
+        inst_path = Path(self.tmp.name) / "ALStudyManager-Setup-2.1.0.exe"
+        inst_path.write_bytes(fake_payload)
+        ok, msg = verify_installer(inst_path, good_sha)
+        self.assertTrue(ok)
+        self.assertEqual(msg, good_sha)
+        ok, msg = verify_installer(inst_path, bad_sha)
+        self.assertFalse(ok)
+        self.assertIn("mismatch", msg.lower())
+        ok, msg = verify_installer(inst_path, "")
+        self.assertFalse(ok)
+        self.assertIn("checksum", msg.lower())
+
+        non_pe = Path(self.tmp.name) / "bad.exe"
+        non_pe.write_bytes(b"<html>not an exe</html>" + (b"x" * 2048))
+        ok, msg = verify_installer(non_pe, hashlib.sha256(non_pe.read_bytes()).hexdigest())
+        self.assertFalse(ok)
+        self.assertIn("windows executable", msg.lower())
+
+        # Upgrade command includes silent close & relaunch without deleting data
+        cmd = build_upgrade_command(inst_path)
+        self.assertEqual(cmd[0], str(inst_path))
+        self.assertIn("/SILENT", cmd)
+        self.assertIn("/CLOSEAPPLICATIONS", cmd)
+        self.assertIn("/RELAUNCH=1", cmd)
+
+        # Mock HTTP opener for UpdateService
+        class FakeResp(io.BytesIO):
+            def __init__(self, data: bytes):
+                super().__init__(data)
+                self.headers = {"Content-Length": str(len(data))}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        class FakeOpener:
+            def __init__(self):
+                self.responses: dict[str, bytes | Exception] = {}
+
+            def open(self, req, timeout=12.0):
+                url = req.full_url if hasattr(req, "full_url") else str(req)
+                val = self.responses[url]
+                if isinstance(val, Exception):
+                    raise val
+                return FakeResp(val)
+
+        opener = FakeOpener()
+        svc = UpdateService(
+            self.db,
+            current_version="2.0.0",
+            updates_dir=Path(self.tmp.name) / "updates",
+            opener=opener,
+        )
+
+        # Unconfigured owner skips silently without error
+        info, status = svc.check_for_update(force=True)
+        self.assertIsNone(info)
+        self.assertIn("configure", status.lower())
+
+        svc.set_repo_config("studentdev", "AL-Study-Manager", True)
+        api_url = "https://api.github.com/repos/studentdev/AL-Study-Manager/releases/latest"
+        setup_url = "https://github.com/studentdev/AL-Study-Manager/releases/download/v2.1.0/ALStudyManager-Setup-2.1.0.exe"
+        sha_url = f"{setup_url}.sha256"
+
+        release_payload = {
+            "tag_name": "v2.1.0",
+            "name": "A/L Study Manager v2.1.0",
+            "body": "Performance upgrades and bug fixes.",
+            "published_at": "2026-12-25T10:00:00Z",
+            "html_url": "https://github.com/studentdev/AL-Study-Manager/releases/tag/v2.1.0",
+            "draft": False,
+            "prerelease": False,
+            "assets": [
+                {
+                    "name": "ALStudyManager-Setup-2.1.0.exe",
+                    "browser_download_url": setup_url,
+                    "size": len(fake_payload),
+                },
+                {
+                    "name": "ALStudyManager-Setup-2.1.0.exe.sha256",
+                    "browser_download_url": sha_url,
+                    "size": 96,
+                },
+            ],
+        }
+        opener.responses[api_url] = json.dumps(release_payload).encode("utf-8")
+        opener.responses[sha_url] = f"{good_sha}  ALStudyManager-Setup-2.1.0.exe\n".encode("ascii")
+        opener.responses[setup_url] = fake_payload
+
+        # Finds newer version + companion SHA-256
+        info, status = svc.check_for_update(force=True)
+        self.assertIsNotNone(info)
+        self.assertEqual(info.latest_version, "2.1.0")
+        self.assertEqual(info.sha256_expected, good_sha)
+        self.assertIn("2.1.0", status)
+
+        # Download with progress tracking + atomic file write + verification
+        seen_progress: list[tuple[int, int]] = []
+        downloaded = svc.download_installer(info, progress_cb=lambda d, t: seen_progress.append((d, t)))
+        self.assertTrue(downloaded.exists())
+        self.assertGreater(len(seen_progress), 0)
+        self.assertEqual(seen_progress[-1][0], len(fake_payload))
+        ok, _ = verify_installer(downloaded, info.sha256_expected)
+        self.assertTrue(ok)
+
+        # Cancel mid-download cleans up .part file
+        with self.assertRaises(UpdateError):
+            svc.download_installer(info, cancel_check=lambda: True)
+        self.assertFalse((svc.updates_dir / f"{info.installer_name}.part").exists())
+
+        # Dismissed version is skipped on non-forced startup check, shown on force=True
+        svc.dismiss_version("2.1.0")
+        svc.settings.set("update_last_checked_at", "")  # bypass cooldown
+        info_skipped, _ = svc.check_for_update(force=False)
+        self.assertIsNone(info_skipped)
+        info_forced, _ = svc.check_for_update(force=True)
+        self.assertIsNotNone(info_forced)
+
+        # Fallback to release body SHA-256 when companion asset missing
+        release_no_sha_asset = {
+            **release_payload,
+            "assets": [release_payload["assets"][0]],
+            "body": f"Release notes\nSHA-256: {good_sha}\n",
+        }
+        opener.responses[api_url] = json.dumps(release_no_sha_asset).encode("utf-8")
+        info_body_sha, _ = svc.check_for_update(force=True)
+        self.assertIsNotNone(info_body_sha)
+        self.assertEqual(info_body_sha.sha256_expected, good_sha)
+
+        # Up-to-date release returns None
+        opener.responses[api_url] = json.dumps({**release_payload, "tag_name": "v2.0.0"}).encode("utf-8")
+        info_same, status_same = svc.check_for_update(force=True)
+        self.assertIsNone(info_same)
+        self.assertIn("latest", status_same.lower())
+
+        # HTTP 404, 403, and offline URLError degrade gracefully
+        opener.responses[api_url] = urllib.error.HTTPError(api_url, 404, "Not Found", {}, None)
+        info_404, msg_404 = svc.check_for_update(force=True)
+        self.assertIsNone(info_404)
+        self.assertIn("no published", msg_404.lower())
+
+        opener.responses[api_url] = urllib.error.HTTPError(api_url, 403, "Rate limit", {}, None)
+        info_403, msg_403 = svc.check_for_update(force=True)
+        self.assertIsNone(info_403)
+        self.assertIn("rate limit", msg_403.lower())
+
+        opener.responses[api_url] = urllib.error.URLError("offline")
+        info_off, msg_off = svc.check_for_update(force=True)
+        self.assertIsNone(info_off)
+        self.assertIn("internet", msg_off.lower())
+
+        # Translations include updater labels
+        from i18n.translations import TRANSLATIONS
+        for lang in ("en", "si"):
+            for k in ("updates_title", "update_available", "update_now", "update_later", "check_updates"):
+                self.assertIn(k, TRANSLATIONS[lang])
+                self.assertTrue(bool(TRANSLATIONS[lang][k].strip()))
+
+        # Inno Setup upgrade flags and CI checksum publishing
+        iss = (ROOT / "installer" / "ALStudyManager.iss").read_text(encoding="utf-8")
+        self.assertIn("#ifndef MyAppVersion", iss)
+        self.assertIn("UsePreviousAppDir=yes", iss)
+        self.assertIn("ShouldRelaunch", iss)
+        self.assertIn("RELAUNCH", iss)
+
+        wf = (ROOT / ".github" / "workflows" / "build-windows-installer.yml").read_text(encoding="utf-8")
+        self.assertIn("/DMyAppVersion=$ver", wf)
+        self.assertIn("Get-FileHash -Path $setupPath -Algorithm SHA256", wf)
+        self.assertIn("SHA256SUMS.txt", wf)
+        self.assertIn("RELEASE_NOTES.md", wf)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -85,3 +85,45 @@ This app uses the official **Google Calendar mobile app** instead of a separate 
 - Existing v1 SQLite databases are automatically backed up (`data/backups/pre_migration_v2_*.db`) before any additive columns/tables are added.
 - Deleting a Google-synced event always asks for explicit confirmation first.
 - All automated checks can be run anytime with: `python -m unittest discover -s tests -v`.
+
+---
+
+## 6. Automatic Updates via GitHub Releases
+
+A/L Study Manager includes a built-in, zero-cost automatic update system powered by **public GitHub Releases** (using only Python's standard library — no API keys or paid update servers needed).
+
+### A. One-Time Repository Setup
+1. Set your GitHub username and repository name in **`config.py`** (`GITHUB_REPO_OWNER` and `GITHUB_REPO_NAME`), **or** enter them directly inside the running app under **Settings → Software Updates (GitHub Releases)** and click **Save Update Settings**.
+2. Startup checks silently skip if no repository owner is configured yet, so users never see unwanted errors.
+
+### B. How to Publish a New Version (Developer Workflow)
+1. **Bump the version number** in **`config.py`**:
+   ```python
+   APP_VERSION = "2.1.0"
+   ```
+   *(Optional: keep `installer/ALStudyManager.iss` default aligned, though GitHub Actions automatically passes `/DMyAppVersion=<tag>` during release builds.)*
+2. **Commit and push a version tag** starting with `v`:
+   ```bash
+   git add config.py
+   git commit -m "Release v2.1.0"
+   git push origin main
+   git tag v2.1.0
+   git push origin v2.1.0
+   ```
+3. **GitHub Actions automatically**:
+   - Runs all unit tests on `windows-latest`.
+   - Builds `ALStudyManager.exe` with PyInstaller and executes `--smoke-test`.
+   - Compiles **`ALStudyManager-Setup-2.1.0.exe`** with Inno Setup 6 and builds **`ALStudyManager-Windows-Portable-2.1.0.zip`**.
+   - Generates real **SHA-256 checksums** (`ALStudyManager-Setup-2.1.0.exe.sha256`, `.zip.sha256`, and `SHA256SUMS.txt`).
+   - Publishes the GitHub Release with auto-generated release notes, safe upgrade notice, installers, and checksum files attached.
+
+### C. How Students Receive & Install Updates
+1. On startup (and anytime via **Settings → Check for Updates** or the **System Tray → Check for Updates** menu), the app checks the latest published GitHub Release in the background (with a 12-hour cooldown so it never interrupts studying).
+2. If a newer version exists, an **Update Available** dialog displays the current version, latest version, and release notes with **Update Now** and **Later** buttons. Clicking **Later** defers that specific version so the user is not repeatedly prompted.
+3. Clicking **Update Now** downloads the Windows installer to `%LOCALAPPDATA%\ALStudyManager\updates\` with a live progress bar and **Cancel** button.
+4. Before launching anything, the app strictly validates:
+   - HTTPS GitHub origin (untrusted redirects are blocked).
+   - Valid Windows executable (`MZ`) header and file size.
+   - Exact **SHA-256 checksum** match against the release's `.sha256` file / `SHA256SUMS.txt` (or release notes fallback).
+5. Once verified, A/L Study Manager safely saves any active Focus Timer session, closes the app and tray icon, launches the Inno Setup installer in silent upgrade mode (`/SILENT /CLOSEAPPLICATIONS /NOCANCEL /RELAUNCH=1`), preserves **`%LOCALAPPDATA%\ALStudyManager\`** (SQLite database, tasks, papers, backups, Google Calendar links), and automatically relaunches the updated version.
+6. If the user is offline, GitHub is unreachable, a checksum fails, or a download is cancelled, the app shows a clear non-blocking message (for manual checks) and lets the user keep using the current version safely.

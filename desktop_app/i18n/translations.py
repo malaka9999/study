@@ -75,6 +75,13 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "theme": "Appearance Theme",
         "theme_light": "Light Theme",
         "theme_dark": "Dark Theme",
+        "updates_title": "Software Updates",
+        "update_available": "Update Available",
+        "update_now": "Update Now",
+        "update_later": "Later",
+        "check_updates": "Check for Updates",
+        "auto_check_updates": "Automatically check GitHub Releases on startup",
+        "up_to_date": "You are up to date",
     },
     "si": {
         "app_title": "A/L අධ්‍යයන කළමනාකරු",
@@ -148,6 +155,13 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "theme": "තේමාව (Appearance)",
         "theme_light": "ආලෝක තේමාව (Light)",
         "theme_dark": "අඳුරු තේමාව (Dark)",
+        "updates_title": "මෘදුකාංග යාවත්කාලීන",
+        "update_available": "නව යාවත්කාලීනයක් තිබේ",
+        "update_now": "දැන් යාවත්කාලීන කරන්න",
+        "update_later": "පසුව",
+        "check_updates": "යාවත්කාලීන පරීක්ෂා කරන්න",
+        "auto_check_updates": "ආරම්භයේදී GitHub Releases ස්වයංක්‍රීයව පරීක්ෂා කරන්න",
+        "up_to_date": "ඔබේ අනුවාදය යාවත්කාලීනයි",
     },
 }
 
