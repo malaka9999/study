@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from config import CALENDAR_EVENT_TYPES, DAYS_OF_WEEK, REMINDER_CHOICES, get_palette
+from config import CALENDAR_EVENT_TYPES, DAYS_OF_WEEK, REMINDER_CHOICES, get_palette, get_subject_visual
 from database.repositories import (
     CalendarEventRepository,
     ClassRepository,
@@ -61,10 +61,10 @@ EVENT_STYLE_MAP: dict[str, tuple[str, str, str]] = {
 
 DARK_EVENT_STYLE_MAP: dict[str, tuple[str, str, str]] = {
     "class": ("#2563EB", "#60A5FA", "#FFFFFF"),
-    "study": ("#1E3A5F", "#3B82F6", "#F1F5F9"),
-    "revision": ("#1B2E4B", "#60A5FA", "#E2E8F0"),
-    "task": ("#17253F", "#3B82F6", "#E2E8F0"),
-    "other": ("#1E293B", "#64748B", "#E2E8F0"),
+    "study": ("#141418", "#3B82F6", "#FAFAFA"),
+    "revision": ("#111114", "#60A5FA", "#F4F4F5"),
+    "task": ("#0E0E12", "#3B82F6", "#F4F4F5"),
+    "other": ("#16161B", "#52525B", "#E4E4E7"),
 }
 
 
@@ -335,9 +335,20 @@ class TimeGridCanvas(QWidget):
                 rect = QRectF(left, top, slot_w - 2, height)
 
                 bg_hex, border_hex, text_hex = get_event_style(ev.get("event_type", "study"), self._theme)
+                if ev.get("subject_id"):
+                    vis = get_subject_visual(ev.get("subject_id"), ev.get("subject_name", ""), self._theme)
+                    if ev.get("event_type") != "class":
+                        bg_hex = vis["soft"]
+                        border_hex = vis["color"]
+                        text_hex = "#FAFAFA" if is_dark else "#0F172A"
                 p.setBrush(QColor(bg_hex))
                 p.setPen(QPen(QColor(border_hex), 1.5))
                 p.drawRoundedRect(rect, 12, 12)
+                if ev.get("subject_id"):
+                    vis = get_subject_visual(ev.get("subject_id"), ev.get("subject_name", ""), self._theme)
+                    p.setBrush(QColor(vis["color"]))
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.drawRoundedRect(QRectF(rect.x() + 2, rect.y() + 4, 4, max(12.0, rect.height() - 8)), 2, 2)
 
                 p.setPen(QColor(text_hex))
                 p.setFont(title_font)

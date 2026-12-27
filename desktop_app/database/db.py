@@ -15,6 +15,7 @@ from config import (
     BACKUPS_DIR,
     DB_PATH,
     DEFAULT_EXAM_DATE,
+    DEFAULT_HOME_WIDGETS,
     DEFAULT_LANGUAGE,
     DEFAULT_SUBJECTS,
     DEFAULT_THEME,
@@ -164,6 +165,11 @@ class DatabaseManager:
                 self._backup_before_migration()
 
         with self.transaction() as conn:
+            # Upgrade v5 syllabus_question_ticks (missing year column) cleanly before applying v6 statements
+            sqt_cols = self._table_columns(conn, "syllabus_question_ticks")
+            if sqt_cols and "year" not in sqt_cols:
+                conn.execute("DROP TABLE IF EXISTS syllabus_question_ticks;")
+
             for statement in SCHEMA_STATEMENTS:
                 conn.execute(statement)
 
@@ -235,6 +241,7 @@ class DatabaseManager:
                 "daily_dist_ict": "4",
                 "weekly_question_goal": "90",
                 "personal_best_daily": "0",
+                "home_widgets": json.dumps(DEFAULT_HOME_WIDGETS),
             }
             for key, value in defaults.items():
                 conn.execute(

@@ -10,9 +10,9 @@ from PyInstaller.utils.hooks import collect_data_files
 block_cipher = None
 icon_file = str(Path("assets") / "icon.ico") if (Path("assets") / "icon.ico").exists() else None
 
-# Include Google API discovery resources required at runtime when packaged
+# Include Google API discovery & optional QtWebEngine resources required at runtime when packaged
 google_datas = []
-for pkg in ("googleapiclient", "httplib2", "certifi"):
+for pkg in ("googleapiclient", "httplib2", "certifi", "requests", "oauthlib", "requests_oauthlib"):
     try:
         google_datas += collect_data_files(pkg)
     except Exception:
@@ -40,6 +40,11 @@ a = Analysis(
         "google_auth_httplib2",
         "httplib2",
         "certifi",
+        "requests",
+        "oauthlib",
+        "requests_oauthlib",
+        "PySide6.QtWebEngineWidgets",
+        "PySide6.QtWebEngineCore",
     ],
     hookspath=[],
     hooksconfig={},

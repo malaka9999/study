@@ -410,6 +410,7 @@ class ClassRepository:
         start_time = (data.get("start_time") or "08:00").strip()
         end_time = (data.get("end_time") or "10:00").strip()
         meeting_url = (data.get("meeting_url") or "").strip()
+        recording_url = (data.get("recording_url") or "").strip()
         try:
             reminder_minutes = max(0, int(data.get("reminder_minutes", 15)))
         except (TypeError, ValueError):
@@ -422,10 +423,10 @@ class ClassRepository:
                 """
                 INSERT INTO classes (
                     id, class_name, subject_id, teacher_name, day_of_week,
-                    start_time, end_time, meeting_url, reminder_minutes,
+                    start_time, end_time, meeting_url, recording_url, reminder_minutes,
                     is_active, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     class_name = excluded.class_name,
                     subject_id = excluded.subject_id,
@@ -434,6 +435,7 @@ class ClassRepository:
                     start_time = excluded.start_time,
                     end_time = excluded.end_time,
                     meeting_url = excluded.meeting_url,
+                    recording_url = excluded.recording_url,
                     reminder_minutes = excluded.reminder_minutes,
                     is_active = 1,
                     updated_at = excluded.updated_at
@@ -447,6 +449,7 @@ class ClassRepository:
                     start_time,
                     end_time,
                     meeting_url,
+                    recording_url,
                     reminder_minutes,
                     created_at,
                     now,
@@ -461,6 +464,7 @@ class ClassRepository:
                 "start_time": start_time,
                 "end_time": end_time,
                 "meeting_url": meeting_url,
+                "recording_url": recording_url,
                 "reminder_minutes": reminder_minutes,
                 "is_active": 1,
                 "created_at": created_at,
@@ -1942,22 +1946,140 @@ class AnalyticsRepository:
         self.db = db
 
     def get_dashboard_metrics(self, reference_date: date | None = None) -> dict[str, Any]:
+        from config import DAILY_QUESTION_BANK, SYLLABUS_TOTAL_QUESTIONS, get_subject_visual, get_years_for_subject
+
         ref = reference_date or date.today()
         today_str = ref.isoformat()
         monday = ref - timedelta(days=ref.weekday())
         sunday = monday + timedelta(days=6)
         month_start = ref - timedelta(days=29)
 
+        valid_specs: dict[tuple[str, str], tuple[int, set[int], int]] = {}
+        syllabus_targets_by_subj: dict[str, int] = {}
+        for entry in DAILY_QUESTION_BANK:
+            sid = str(entry["subject_id"])
+            qt = str(entry["question_type"])
+            per_yr = int(entry["per_year"])
+            yrs = {int(y) for y in entry["years"]}  # type: ignore[union-attr]
+            target = int(entry["target"])
+            valid_specs[(sid, qt)] = (per_yr, yrs, target)
+            syllabus_targets_by_subj[sid] = syllabus_targets_by_subj.get(sid, 0) + target
+
         with self.db.transaction() as conn:
-            q_row = conn.execute(
+            pq_rows = conn.execute(
                 """
-                SELECT COUNT(*) AS total,
-                       COALESCE(SUM(CASE WHEN is_completed = 1 THEN 1 ELSE 0 END), 0) AS completed
+                SELECT id, subject_id, year, question_type, question_number, is_completed, completed_at
                 FROM practice_questions
                 """
-            ).fetchone()
-            total_q = int(q_row["total"])
-            completed_q = int(q_row["completed"])
+            ).fetchall()
+            sqt_rows = conn.execute(
+                """
+                SELECT subject_id, year, question_type, question_number, completed_date
+                FROM syllabus_question_ticks
+                WHERE is_completed = 1
+                """
+            ).fetchall()
+            ph_rows = conn.execute(
+                """
+                SELECT question_id, subject_id, year, question_type, event_date
+                FROM practice_history
+                """
+            ).fetchall()
+
+            # Build lookup from practice_questions.id -> canonical key & track unkeyed/extra custom rows
+            pq_id_to_key: dict[str, tuple[str, int, str, int]] = {}
+            pq_completed_keys: set[tuple[str, int, str, int]] = set()
+            pq_completed_dates: dict[tuple[str, int, str, int], str] = {}
+            extra_total = 0
+            extra_completed = 0
+            extra_subj_total: dict[str, int] = {}
+            extra_subj_done: dict[str, int] = {}
+            extra_yr_total: dict[int, int] = {}
+            extra_yr_done: dict[int, int] = {}
+
+            for r in pq_rows:
+                sid = str(r["subject_id"])
+                yr = int(r["year"])
+                qt = str(r["question_type"])
+                qnum = int(r["question_number"])
+                done = bool(int(r["is_completed"]))
+                key = (sid, yr, qt, qnum)
+                pq_id_to_key[str(r["id"])] = key
+                spec = valid_specs.get((sid, qt))
+                if spec and yr in spec[1] and 1 <= qnum <= spec[0]:
+                    if done:
+                        pq_completed_keys.add(key)
+                        cat = str(r["completed_at"] or "")
+                        if len(cat) >= 10 and cat[4] == "-" and cat[7] == "-":
+                            pq_completed_dates[key] = cat[:10]
+                else:
+                    extra_total += 1
+                    extra_subj_total[sid] = extra_subj_total.get(sid, 0) + 1
+                    extra_yr_total[yr] = extra_yr_total.get(yr, 0) + 1
+                    if done:
+                        extra_completed += 1
+                        extra_subj_done[sid] = extra_subj_done.get(sid, 0) + 1
+                        extra_yr_done[yr] = extra_yr_done.get(yr, 0) + 1
+
+            # Merge completed canonical syllabus questions across both trackers (zero double counting)
+            merged_done_keys: set[tuple[str, int, str, int]] = set(pq_completed_keys)
+            dated_key_map: dict[tuple[str, int, str, int], str] = dict(pq_completed_dates)
+
+            for r in ph_rows:
+                dt = str(r["event_date"] or "")
+                if len(dt) == 10 and dt[4] == "-" and dt[7] == "-":
+                    qkey = pq_id_to_key.get(str(r["question_id"]))
+                    if qkey is not None:
+                        spec = valid_specs.get((qkey[0], qkey[2]))
+                        if spec and qkey[1] in spec[1] and 1 <= qkey[3] <= spec[0]:
+                            dated_key_map[qkey] = dt
+
+            for r in sqt_rows:
+                sid = str(r["subject_id"])
+                yr = int(r["year"])
+                qt = str(r["question_type"])
+                qnum = int(r["question_number"])
+                spec = valid_specs.get((sid, qt))
+                if not spec or yr not in spec[1] or not (1 <= qnum <= spec[0]):
+                    continue
+                key = (sid, yr, qt, qnum)
+                merged_done_keys.add(key)
+                dt = str(r["completed_date"] or "")
+                if len(dt) == 10 and dt[4] == "-" and dt[7] == "-":
+                    dated_key_map[key] = dt
+
+            # Aggregate canonical totals per subject, bucket, year, and date
+            done_by_bucket: dict[tuple[str, str], int] = {}
+            done_by_subj: dict[str, int] = {}
+            done_by_year: dict[int, int] = {}
+            for sid, yr, qt, _qnum in merged_done_keys:
+                done_by_bucket[(sid, qt)] = done_by_bucket.get((sid, qt), 0) + 1
+                done_by_subj[sid] = done_by_subj.get(sid, 0) + 1
+                done_by_year[yr] = done_by_year.get(yr, 0) + 1
+
+            date_count_map: dict[str, int] = {}
+            today_by_subj: dict[str, int] = {}
+            for (sid, _yr, _qt, _qnum), dt in dated_key_map.items():
+                date_count_map[dt] = date_count_map.get(dt, 0) + 1
+                if dt == today_str:
+                    today_by_subj[sid] = today_by_subj.get(sid, 0) + 1
+
+            # Also include unkeyed practice_history dates if any custom rows were practiced
+            for r in ph_rows:
+                qkey = pq_id_to_key.get(str(r["question_id"]))
+                if qkey is None or (valid_specs.get((qkey[0], qkey[2])) is None) or (
+                    qkey[1] not in valid_specs[(qkey[0], qkey[2])][1]
+                    or not (1 <= qkey[3] <= valid_specs[(qkey[0], qkey[2])][0])
+                ):
+                    dt = str(r["event_date"] or "")
+                    if len(dt) == 10 and dt[4] == "-" and dt[7] == "-":
+                        date_count_map[dt] = date_count_map.get(dt, 0) + 1
+                        if dt == today_str:
+                            sid = str(r["subject_id"])
+                            today_by_subj[sid] = today_by_subj.get(sid, 0) + 1
+
+            total_q = SYLLABUS_TOTAL_QUESTIONS + extra_total
+            completed_q = len(merged_done_keys) + extra_completed
 
             # Today's daily practice checklist progress
             dp_row = conn.execute(
@@ -1973,13 +2095,7 @@ class AnalyticsRepository:
             ).fetchone()
             daily_target = int(daily_target_row["value"]) if daily_target_row else 15
 
-            today_hist = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM practice_history WHERE event_date = ?",
-                    (today_str,),
-                ).fetchone()[0]
-            )
-            today_completed = max(int(dp_row["completed"]), today_hist)
+            today_completed = max(int(dp_row["completed"]), date_count_map.get(today_str, 0))
             today_total = max(int(dp_row["total"]), daily_target)
 
             # Papers completed
@@ -2001,57 +2117,33 @@ class AnalyticsRepository:
             )
 
             # A. Weekly Study Activity (questions completed Mon-Sun)
-            weekly_q_rows = conn.execute(
-                """
-                SELECT event_date, COUNT(*) AS cnt
-                FROM practice_history
-                WHERE event_date BETWEEN ? AND ?
-                GROUP BY event_date
-                """,
-                (monday.isoformat(), sunday.isoformat()),
-            ).fetchall()
-            wq_map = {str(r["event_date"]): int(r["cnt"]) for r in weekly_q_rows}
             day_labels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
             weekly_activity = [
                 {
                     "date": (monday + timedelta(days=i)).isoformat(),
                     "label": day_labels[i],
-                    "value": wq_map.get((monday + timedelta(days=i)).isoformat(), 0),
+                    "value": date_count_map.get((monday + timedelta(days=i)).isoformat(), 0),
                 }
                 for i in range(7)
             ]
 
             # B. Monthly Study Progress (last 30 days completed questions)
-            monthly_rows = conn.execute(
-                """
-                SELECT event_date, COUNT(*) AS cnt
-                FROM practice_history
-                WHERE event_date BETWEEN ? AND ?
-                GROUP BY event_date
-                """,
-                (month_start.isoformat(), today_str),
-            ).fetchall()
-            m_map = {str(r["event_date"]): int(r["cnt"]) for r in monthly_rows}
             monthly_progress = [
                 {
                     "date": (month_start + timedelta(days=i)).isoformat(),
                     "label": (month_start + timedelta(days=i)).strftime("%d"),
-                    "value": m_map.get((month_start + timedelta(days=i)).isoformat(), 0),
+                    "value": date_count_map.get((month_start + timedelta(days=i)).isoformat(), 0),
                 }
                 for i in range(30)
             ]
 
-            # C. Subject-wise Performance (completed questions per subject)
+            # C. Subject-wise Performance (merged deduplicated totals)
             subj_rows = conn.execute(
                 """
-                SELECT s.id, s.name, s.color_hex,
-                       COUNT(q.id) AS total,
-                       COALESCE(SUM(CASE WHEN q.is_completed = 1 THEN 1 ELSE 0 END), 0) AS completed
-                FROM subjects s
-                LEFT JOIN practice_questions q ON q.subject_id = s.id
-                WHERE s.is_active = 1
-                GROUP BY s.id
-                ORDER BY s.sort_order ASC
+                SELECT id, name, color_hex
+                FROM subjects
+                WHERE is_active = 1
+                ORDER BY sort_order ASC
                 """
             ).fetchall()
             subject_performance = [
@@ -2059,30 +2151,73 @@ class AnalyticsRepository:
                     "id": str(r["id"]),
                     "name": str(r["name"]),
                     "color": str(r["color_hex"] or "#2563EB"),
-                    "total": int(r["total"]),
-                    "completed": int(r["completed"]),
+                    "total": syllabus_targets_by_subj.get(str(r["id"]), 0) + extra_subj_total.get(str(r["id"]), 0),
+                    "completed": done_by_subj.get(str(r["id"]), 0) + extra_subj_done.get(str(r["id"]), 0),
                 }
                 for r in subj_rows
             ]
 
+            # Structured Subject + Question Type analysis breakdown for Dashboard Question KPI section
+            subj_analysis_order = ("subj-physics", "subj-ict", "subj-pure-math", "subj-applied-math")
+            analysis_subjects: list[dict[str, Any]] = []
+            for sid in subj_analysis_order:
+                vis = get_subject_visual(sid)
+                yrs = get_years_for_subject(sid)
+                buckets = []
+                s_done = 0
+                s_target = 0
+                for entry in DAILY_QUESTION_BANK:
+                    if str(entry["subject_id"]) != sid:
+                        continue
+                    qt = str(entry["question_type"])
+                    b_target = int(entry["target"])
+                    b_done = done_by_bucket.get((sid, qt), 0)
+                    b_rem = max(0, b_target - b_done)
+                    s_done += b_done
+                    s_target += b_target
+                    buckets.append(
+                        {
+                            "question_type": qt,
+                            "label": "Structured" if qt == "structured" else ("MCQ" if qt == "mcq" else "Short"),
+                            "completed": b_done,
+                            "target": b_target,
+                            "remaining": b_rem,
+                            "pct": round((b_done / b_target) * 100) if b_target else 0,
+                        }
+                    )
+                s_rem = max(0, s_target - s_done)
+                analysis_subjects.append(
+                    {
+                        "id": sid,
+                        "name": vis["name"],
+                        "short": vis["short"],
+                        "color": vis["color"],
+                        "years_label": f"{yrs[0]}–{yrs[-1]}",
+                        "completed": s_done,
+                        "target": s_target,
+                        "remaining": s_rem,
+                        "pct": round((s_done / s_target) * 100) if s_target else 0,
+                        "today_count": today_by_subj.get(sid, 0),
+                        "buckets": buckets,
+                    }
+                )
+
+            question_analysis = {
+                "total_questions": total_q,
+                "completed": completed_q,
+                "remaining": max(0, total_q - completed_q),
+                "pct": round((completed_q / total_q) * 100) if total_q else 0,
+                "today_completed": today_completed,
+                "by_subject": analysis_subjects,
+            }
+
             # E. Year-wise Past Paper Progress (2010-2026)
-            yr_rows = conn.execute(
-                """
-                SELECT year,
-                       COUNT(*) AS total,
-                       COALESCE(SUM(CASE WHEN is_completed = 1 THEN 1 ELSE 0 END), 0) AS completed
-                FROM practice_questions
-                GROUP BY year
-                ORDER BY year ASC
-                """
-            ).fetchall()
-            yr_map = {int(r["year"]): (int(r["completed"]), int(r["total"])) for r in yr_rows}
             yearly_progress = [
                 {
                     "year": yr,
                     "label": str(yr)[2:],
-                    "completed": yr_map.get(yr, (0, 0))[0],
-                    "total": yr_map.get(yr, (0, 0))[1],
+                    "completed": done_by_year.get(yr, 0) + extra_yr_done.get(yr, 0),
+                    "total": (74 if yr == 2010 else 128) + extra_yr_total.get(yr, 0),
                 }
                 for yr in range(2010, 2027)
             ]
@@ -2145,17 +2280,7 @@ class AnalyticsRepository:
                     {"label": date(yr, mo, 1).strftime("%b"), "hours": round(secs / 3600.0, 2)}
                 )
 
-            # History dates for streaks & personal best
-            active_dates_rows = conn.execute(
-                """
-                SELECT event_date, COUNT(*) AS cnt
-                FROM practice_history
-                GROUP BY event_date
-                ORDER BY event_date ASC
-                """
-            ).fetchall()
-            active_map = {str(r["event_date"]): int(r["cnt"]) for r in active_dates_rows}
-            best_daily = max(active_map.values()) if active_map else 0
+            best_daily = max(date_count_map.values()) if date_count_map else 0
 
         return {
             "total_questions": total_q,
@@ -2166,6 +2291,7 @@ class AnalyticsRepository:
             "papers_completed": papers_completed,
             "papers_total": papers_total,
             "total_study_hours": round(total_secs / 3600.0, 1),
+            "question_analysis": question_analysis,
             "weekly_activity": weekly_activity,
             "monthly_progress": monthly_progress,
             "subject_performance": subject_performance,
@@ -2173,9 +2299,373 @@ class AnalyticsRepository:
             "study_time_daily": study_time_daily,
             "study_time_weekly": study_time_weekly,
             "study_time_monthly": study_time_monthly,
-            "active_question_dates": active_map,
+            "active_question_dates": date_count_map,
             "best_daily_questions": best_daily,
             "weekly_questions_completed": sum(item["value"] for item in weekly_activity),
         }
+
+
+class DailyQuestionBankRepository:
+    """Year-wise numbered syllabus tick-box tracker (2,122 questions: ICT 2011-2026, others 2010-2026)."""
+
+    def __init__(self, db: DatabaseManager) -> None:
+        self.db = db
+
+    @staticmethod
+    def _spec_for(subject_id: str, question_type: str) -> tuple[int, list[int], int]:
+        from config import DAILY_QUESTION_BANK
+
+        for entry in DAILY_QUESTION_BANK:
+            if entry["subject_id"] == subject_id and entry["question_type"] == question_type:
+                years = [int(y) for y in entry["years"]]  # type: ignore[union-attr]
+                return int(entry["per_year"]), years, int(entry["target"])
+        return 0, [], 0
+
+    def _sync_daily_log_row(self, conn, log_date: str, subject_id: str, question_type: str) -> None:
+        if not log_date or log_date == "previous":
+            return
+        now = utc_now_iso()
+        cnt = int(
+            conn.execute(
+                """
+                SELECT COUNT(*) FROM syllabus_question_ticks
+                WHERE is_completed = 1 AND completed_date = ? AND subject_id = ? AND question_type = ?
+                """,
+                (log_date, subject_id, question_type),
+            ).fetchone()[0]
+        )
+        if cnt <= 0:
+            conn.execute(
+                "DELETE FROM daily_question_logs WHERE log_date = ? AND subject_id = ? AND question_type = ?",
+                (log_date, subject_id, question_type),
+            )
+            return
+        existing = conn.execute(
+            "SELECT id, created_at FROM daily_question_logs WHERE log_date = ? AND subject_id = ? AND question_type = ?",
+            (log_date, subject_id, question_type),
+        ).fetchone()
+        did = str(existing["id"]) if existing else generate_id("dql")
+        created_at = str(existing["created_at"]) if existing else now
+        conn.execute(
+            """
+            INSERT INTO daily_question_logs (id, log_date, subject_id, question_type, count, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(log_date, subject_id, question_type) DO UPDATE SET
+                count = excluded.count,
+                updated_at = excluded.updated_at
+            """,
+            (did, log_date, subject_id, question_type, cnt, created_at, now),
+        )
+
+    def get_overview(self, log_date: str | None = None) -> dict[str, Any]:
+        from config import DAILY_QUESTION_BANK, SYLLABUS_TOTAL_QUESTIONS, get_subject_visual, get_years_for_subject
+
+        target_date = (log_date or date.today().isoformat()).strip()
+        with self.db.transaction() as conn:
+            tick_rows = conn.execute(
+                """
+                SELECT subject_id, year, question_type, question_number, completed_date
+                FROM syllabus_question_ticks
+                WHERE is_completed = 1
+                """
+            ).fetchall()
+            pq_rows = conn.execute(
+                """
+                SELECT id, subject_id, year, question_type, question_number, completed_at
+                FROM practice_questions
+                WHERE is_completed = 1
+                """
+            ).fetchall()
+            ph_rows = conn.execute(
+                """
+                SELECT question_id, event_date
+                FROM practice_history
+                """
+            ).fetchall()
+
+        ph_date_by_qid = {
+            str(r["question_id"]): str(r["event_date"])
+            for r in ph_rows
+            if len(str(r["event_date"] or "")) == 10
+        }
+
+        # Deduplicate completed questions across both syllabus_question_ticks & practice_questions
+        merged_dates: dict[tuple[str, int, str, int], str] = {}
+        for r in pq_rows:
+            key = (str(r["subject_id"]), int(r["year"]), str(r["question_type"]), int(r["question_number"]))
+            dt = ph_date_by_qid.get(str(r["id"]), "")
+            if not dt:
+                cat = str(r["completed_at"] or "")
+                if len(cat) >= 10 and cat[4] == "-" and cat[7] == "-":
+                    dt = cat[:10]
+            merged_dates[key] = dt or "previous"
+
+        for r in tick_rows:
+            key = (str(r["subject_id"]), int(r["year"]), str(r["question_type"]), int(r["question_number"]))
+            dt = str(r["completed_date"] or "")
+            merged_dates[key] = dt or merged_dates.get(key, "previous")
+
+        ticked_map: dict[tuple[str, int, str], set[int]] = {}
+        date_counts: dict[tuple[str, str], int] = {}
+        hist_rows_map: dict[tuple[str, str, str], int] = {}
+        valid_specs = {
+            (str(e["subject_id"]), str(e["question_type"])): (
+                int(e["per_year"]),
+                {int(y) for y in e["years"]},  # type: ignore[union-attr]
+            )
+            for e in DAILY_QUESTION_BANK
+        }
+
+        for (sid, yr, qt, qnum), dt in merged_dates.items():
+            spec = valid_specs.get((sid, qt))
+            if not spec or yr not in spec[1] or not (1 <= qnum <= spec[0]):
+                continue
+            ticked_map.setdefault((sid, yr, qt), set()).add(qnum)
+            if dt == target_date:
+                date_counts[(sid, qt)] = date_counts.get((sid, qt), 0) + 1
+            if len(dt) == 10 and dt[4] == "-" and dt[7] == "-":
+                hist_rows_map[(dt, sid, qt)] = hist_rows_map.get((dt, sid, qt), 0) + 1
+
+        buckets: list[dict[str, Any]] = []
+        by_subject: dict[str, dict[str, Any]] = {}
+        total_completed = 0
+        date_total = 0
+
+        for entry in DAILY_QUESTION_BANK:
+            sid = str(entry["subject_id"])
+            qtype = str(entry["question_type"])
+            per_year = int(entry["per_year"])
+            years = [int(y) for y in entry["years"]]  # type: ignore[union-attr]
+            target = int(entry["target"])
+
+            year_ticks: dict[int, list[int]] = {}
+            done = 0
+            for yr in years:
+                nums = sorted(n for n in ticked_map.get((sid, yr, qtype), set()) if 1 <= n <= per_year)
+                year_ticks[yr] = nums
+                done += len(nums)
+
+            rem = max(0, target - done)
+            today_cnt = date_counts.get((sid, qtype), 0)
+            total_completed += done
+            date_total += today_cnt
+            vis = get_subject_visual(sid)
+            bucket = {
+                "subject_id": sid,
+                "subject_name": vis["name"],
+                "short": vis["short"],
+                "question_type": qtype,
+                "label": str(entry["label"]),
+                "per_year": per_year,
+                "years": years,
+                "target": target,
+                "completed": done,
+                "remaining": rem,
+                "pct": round((done / target) * 100) if target else 0,
+                "date_count": today_cnt,
+                "year_ticks": year_ticks,
+            }
+            buckets.append(bucket)
+            subj_acc = by_subject.setdefault(
+                sid,
+                {
+                    "subject_id": sid,
+                    "name": vis["name"],
+                    "short": vis["short"],
+                    "years": get_years_for_subject(sid),
+                    "completed": 0,
+                    "target": 0,
+                    "remaining": 0,
+                    "date_count": 0,
+                    "buckets": [],
+                },
+            )
+            subj_acc["completed"] += done
+            subj_acc["target"] += target
+            subj_acc["remaining"] += rem
+            subj_acc["date_count"] += today_cnt
+            subj_acc["buckets"].append(bucket)
+
+        for s in by_subject.values():
+            s["pct"] = round((s["completed"] / s["target"]) * 100) if s["target"] else 0
+
+        hist_by_date: dict[str, dict[str, Any]] = {}
+        for (dt, sid, qt), cnt in sorted(hist_rows_map.items(), key=lambda item: item[0][0], reverse=True):
+            day = hist_by_date.setdefault(
+                dt,
+                {
+                    "date": dt,
+                    "total": 0,
+                    "physics_mcq": 0,
+                    "physics_structured": 0,
+                    "ict_mcq": 0,
+                    "ict_structured": 0,
+                    "pure_short": 0,
+                    "applied_short": 0,
+                },
+            )
+            day["total"] += cnt
+            if sid == "subj-physics" and qt == "mcq":
+                day["physics_mcq"] += cnt
+            elif sid == "subj-physics" and qt == "structured":
+                day["physics_structured"] += cnt
+            elif sid == "subj-ict" and qt == "mcq":
+                day["ict_mcq"] += cnt
+            elif sid == "subj-ict" and qt == "structured":
+                day["ict_structured"] += cnt
+            elif sid == "subj-pure-math":
+                day["pure_short"] += cnt
+            elif sid == "subj-applied-math":
+                day["applied_short"] += cnt
+
+        return {
+            "date": target_date,
+            "total_target": SYLLABUS_TOTAL_QUESTIONS,
+            "total_completed": total_completed,
+            "total_remaining": max(0, SYLLABUS_TOTAL_QUESTIONS - total_completed),
+            "pct": round((total_completed / SYLLABUS_TOTAL_QUESTIONS) * 100) if SYLLABUS_TOTAL_QUESTIONS else 0,
+            "date_total": date_total,
+            "buckets": buckets,
+            "by_subject": list(by_subject.values()),
+            "history": list(hist_by_date.values())[:14],
+        }
+
+    def toggle_tick(
+        self,
+        subject_id: str,
+        year: int,
+        question_type: str,
+        question_number: int,
+        completed: bool,
+        log_date: str | None = None,
+    ) -> None:
+        per_year, years, _ = self._spec_for(subject_id, question_type)
+        if per_year <= 0 or int(year) not in years or question_number < 1 or question_number > per_year:
+            return
+        dt = (log_date or date.today().isoformat()).strip()
+        now = utc_now_iso()
+        with self.db.transaction() as conn:
+            prev = conn.execute(
+                """
+                SELECT completed_date FROM syllabus_question_ticks
+                WHERE subject_id = ? AND year = ? AND question_type = ? AND question_number = ?
+                """,
+                (subject_id, int(year), question_type, question_number),
+            ).fetchone()
+            prev_date = str(prev["completed_date"]) if prev else ""
+            if completed:
+                conn.execute(
+                    """
+                    INSERT INTO syllabus_question_ticks (
+                        id, subject_id, year, question_type, question_number,
+                        is_completed, completed_date, completed_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+                    ON CONFLICT(subject_id, year, question_type, question_number) DO UPDATE SET
+                        is_completed = 1,
+                        completed_date = excluded.completed_date,
+                        completed_at = excluded.completed_at,
+                        updated_at = excluded.updated_at
+                    """,
+                    (generate_id("sqt"), subject_id, int(year), question_type, question_number, dt, now, now),
+                )
+                self._sync_daily_log_row(conn, dt, subject_id, question_type)
+            else:
+                conn.execute(
+                    """
+                    DELETE FROM syllabus_question_ticks
+                    WHERE subject_id = ? AND year = ? AND question_type = ? AND question_number = ?
+                    """,
+                    (subject_id, int(year), question_type, question_number),
+                )
+                # Keep practice_questions & practice_history consistent when unticking
+                pq_match = conn.execute(
+                    """
+                    SELECT id FROM practice_questions
+                    WHERE subject_id = ? AND year = ? AND question_type = ? AND question_number = ?
+                    """,
+                    (subject_id, int(year), question_type, question_number),
+                ).fetchall()
+                for pq in pq_match:
+                    qid = str(pq["id"])
+                    conn.execute(
+                        "UPDATE practice_questions SET is_completed = 0, completed_at = NULL, updated_at = ? WHERE id = ?",
+                        (now, qid),
+                    )
+                    conn.execute("DELETE FROM practice_history WHERE question_id = ?", (qid,))
+                if prev_date:
+                    self._sync_daily_log_row(conn, prev_date, subject_id, question_type)
+
+    def bulk_set_year(
+        self,
+        subject_id: str,
+        year: int,
+        question_type: str,
+        completed: bool,
+        log_date: str | None = None,
+    ) -> None:
+        per_year, years, _ = self._spec_for(subject_id, question_type)
+        if per_year <= 0 or int(year) not in years:
+            return
+        dt = (log_date or date.today().isoformat()).strip()
+        now = utc_now_iso()
+        with self.db.transaction() as conn:
+            affected_dates: set[str] = {dt}
+            rows = conn.execute(
+                """
+                SELECT question_number, completed_date FROM syllabus_question_ticks
+                WHERE subject_id = ? AND year = ? AND question_type = ?
+                """,
+                (subject_id, int(year), question_type),
+            ).fetchall()
+            for r in rows:
+                if r["completed_date"]:
+                    affected_dates.add(str(r["completed_date"]))
+            if completed:
+                existing_done = {int(r["question_number"]) for r in rows}
+                for num in range(1, per_year + 1):
+                    if num in existing_done:
+                        continue
+                    conn.execute(
+                        """
+                        INSERT INTO syllabus_question_ticks (
+                            id, subject_id, year, question_type, question_number,
+                            is_completed, completed_date, completed_at, updated_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+                        ON CONFLICT(subject_id, year, question_type, question_number) DO UPDATE SET
+                            is_completed = 1,
+                            completed_date = excluded.completed_date,
+                            completed_at = excluded.completed_at,
+                            updated_at = excluded.updated_at
+                        """,
+                        (generate_id("sqt"), subject_id, int(year), question_type, num, dt, now, now),
+                    )
+            else:
+                conn.execute(
+                    """
+                    DELETE FROM syllabus_question_ticks
+                    WHERE subject_id = ? AND year = ? AND question_type = ?
+                    """,
+                    (subject_id, int(year), question_type),
+                )
+                pq_rows = conn.execute(
+                    """
+                    SELECT id FROM practice_questions
+                    WHERE subject_id = ? AND year = ? AND question_type = ?
+                    """,
+                    (subject_id, int(year), question_type),
+                ).fetchall()
+                for pq in pq_rows:
+                    qid = str(pq["id"])
+                    conn.execute(
+                        "UPDATE practice_questions SET is_completed = 0, completed_at = NULL, updated_at = ? WHERE id = ?",
+                        (now, qid),
+                    )
+                    conn.execute("DELETE FROM practice_history WHERE question_id = ?", (qid,))
+            for d_str in affected_dates:
+                self._sync_daily_log_row(conn, d_str, subject_id, question_type)
+
+
 
 

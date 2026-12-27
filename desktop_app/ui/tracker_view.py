@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from config import get_palette, get_subject_visual
 from database.repositories import StudySessionRepository
 from i18n.translations import Translator
 
@@ -26,8 +27,14 @@ class TrackerView(QWidget):
         super().__init__()
         self.sessions_repo = sessions_repo
         self.translator = translator
+        self._theme = "light"
         self._week_offset = 0
+        self._card_frames: dict[str, QFrame] = {}
         self._build_ui()
+
+    def set_theme(self, theme: str) -> None:
+        self._theme = "dark" if theme == "dark" else "light"
+        self.refresh()
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -76,6 +83,7 @@ class TrackerView(QWidget):
             vb.addWidget(val)
             self.cards_grid.addWidget(frame, 0, idx)
             self.subject_cards[name] = val
+            self._card_frames[name] = frame
         layout.addLayout(self.cards_grid)
 
         self.daily_lbl = QLabel("Daily Breakdown")
@@ -102,10 +110,17 @@ class TrackerView(QWidget):
         summary = self.sessions_repo.get_weekly_summary(ref)
         self.range_lbl.setText(f"{summary['week_start']}  to  {summary['week_end']}  (paused time excluded)")
 
+        pal = get_palette(self._theme)
         by_subj = summary["by_subject"]
         for name in ["Pure Mathematics", "Applied Mathematics", "Physics", "ICT"]:
             secs = by_subj.get(name, 0)
             self.subject_cards[name].setText(f"{secs / 3600:.2f} h")
+            vis = get_subject_visual("", name, self._theme)
+            self._card_frames[name].setStyleSheet(
+                f"QFrame#card {{ background-color: {pal['card']}; border: 1px solid {vis['border']}; "
+                f"border-left: 4px solid {vis['color']}; border-radius: 18px; }}"
+            )
+            self.subject_cards[name].setStyleSheet(f"color: {vis['text']}; font-size: 26px; font-weight: 700;")
         self.subject_cards["Total Weekly Hours"].setText(f"{summary['total_seconds'] / 3600:.2f} h")
 
         items = sorted(summary["by_day"].items())

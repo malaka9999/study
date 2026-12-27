@@ -762,9 +762,9 @@ class PapersView(QWidget):
         vis = get_subject_visual(self._practice_subject_id, "", self._theme)
         summary = self.questions_repo.get_year_summary_map(self._practice_subject_id, self._practice_type)
         is_dark = self._theme == "dark"
-        base_bg = "#1F2937" if is_dark else "#F8FAFC"
-        base_fg = "#E5E7EB" if is_dark else "#1E293B"
-        base_border = "#334155" if is_dark else "#E2E8F0"
+        base_bg = "#121216" if is_dark else "#F8FAFC"
+        base_fg = "#FAFAFA" if is_dark else "#1E293B"
+        base_border = "#27272A" if is_dark else "#E2E8F0"
         for yr, btn in self._year_btns.items():
             done, target = summary.get(yr, (0, get_slot_count(self._practice_subject_id, self._practice_type)))
             btn.setText(f"{yr}\n{done}/{target}" if done > 0 else f"{yr}")
@@ -815,9 +815,9 @@ class PapersView(QWidget):
                 )
             else:
                 btn.setStyleSheet(
-                    f"background-color: {'#1F2937' if is_dark else '#F8FAFC'}; "
-                    f"color: {'#E5E7EB' if is_dark else '#1E293B'}; "
-                    f"border: 1px solid {'#334155' if is_dark else '#CBD5E1'}; border-radius: 10px; "
+                    f"background-color: {'#121216' if is_dark else '#F8FAFC'}; "
+                    f"color: {'#FAFAFA' if is_dark else '#1E293B'}; "
+                    f"border: 1px solid {'#27272A' if is_dark else '#CBD5E1'}; border-radius: 10px; "
                     f"padding: 7px 14px; font-weight: 600;"
                 )
             btn.clicked.connect(lambda _=False, t_key=key: self._select_practice_type(t_key))
@@ -978,9 +978,9 @@ class PapersView(QWidget):
                 )
             else:
                 btn.setStyleSheet(
-                    f"background-color: {'#1F2937' if is_dark else '#F8FAFC'}; "
-                    f"color: {'#F3F4F6' if is_dark else '#1E293B'}; "
-                    f"border: 1.5px solid {'#334155' if is_dark else '#CBD5E1'}; border-radius: 10px; "
+                    f"background-color: {'#121216' if is_dark else '#F8FAFC'}; "
+                    f"color: {'#FAFAFA' if is_dark else '#1E293B'}; "
+                    f"border: 1.5px solid {'#27272A' if is_dark else '#CBD5E1'}; border-radius: 10px; "
                     f"font-weight: 700; font-size: 13px;"
                 )
             btn.setToolTip(

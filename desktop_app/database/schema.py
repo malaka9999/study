@@ -6,7 +6,7 @@ without losing records, IDs, or relationships.
 
 from __future__ import annotations
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 6
 
 SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -52,6 +52,7 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         start_time TEXT NOT NULL,
         end_time TEXT NOT NULL,
         meeting_url TEXT NOT NULL DEFAULT '',
+        recording_url TEXT NOT NULL DEFAULT '',
         reminder_minutes INTEGER NOT NULL DEFAULT 15,
         is_active INTEGER NOT NULL DEFAULT 1,
         google_event_id TEXT DEFAULT '',
@@ -266,6 +267,32 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         unlocked_at TEXT NOT NULL
     );
     """,
+    """
+    CREATE TABLE IF NOT EXISTS daily_question_logs (
+        id TEXT PRIMARY KEY,
+        log_date TEXT NOT NULL,
+        subject_id TEXT NOT NULL,
+        question_type TEXT NOT NULL CHECK(question_type IN ('short', 'mcq', 'structured')),
+        count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(log_date, subject_id, question_type)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS syllabus_question_ticks (
+        id TEXT PRIMARY KEY,
+        subject_id TEXT NOT NULL,
+        year INTEGER NOT NULL CHECK(year BETWEEN 2010 AND 2026),
+        question_type TEXT NOT NULL CHECK(question_type IN ('short', 'mcq', 'structured')),
+        question_number INTEGER NOT NULL CHECK(question_number >= 1),
+        is_completed INTEGER NOT NULL DEFAULT 1,
+        completed_date TEXT NOT NULL DEFAULT '',
+        completed_at TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL,
+        UNIQUE(subject_id, year, question_type, question_number)
+    );
+    """,
     "CREATE INDEX IF NOT EXISTS idx_tasks_date ON tasks(task_date);",
     "CREATE INDEX IF NOT EXISTS idx_sessions_date ON study_sessions(session_date);",
     "CREATE INDEX IF NOT EXISTS idx_papers_category ON papers(category);",
@@ -281,6 +308,9 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_pq_completed ON practice_questions(is_completed, completed_at);",
     "CREATE INDEX IF NOT EXISTS idx_daily_practice_date ON daily_practice_items(practice_date, sort_order);",
     "CREATE INDEX IF NOT EXISTS idx_practice_history_date ON practice_history(event_date, subject_id);",
+    "CREATE INDEX IF NOT EXISTS idx_dql_date ON daily_question_logs(log_date, subject_id);",
+    "CREATE INDEX IF NOT EXISTS idx_sqt_lookup ON syllabus_question_ticks(subject_id, year, question_type, is_completed);",
+    "CREATE INDEX IF NOT EXISTS idx_sqt_date ON syllabus_question_ticks(completed_date);",
 )
 
 # Additive columns applied to existing v1 SQLite databases without dropping or overwriting rows.
@@ -293,6 +323,7 @@ COLUMN_MIGRATIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("reminder_minutes", "INTEGER NOT NULL DEFAULT 15"),
     ),
     "classes": (
+        ("recording_url", "TEXT NOT NULL DEFAULT ''"),
         ("google_event_id", "TEXT DEFAULT ''"),
         ("google_calendar_id", "TEXT DEFAULT 'primary'"),
         ("sync_status", "TEXT NOT NULL DEFAULT 'local'"),

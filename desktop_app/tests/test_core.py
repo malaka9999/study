@@ -774,9 +774,9 @@ class TestALStudyManagerCore(unittest.TestCase):
         q_repo.set_selected_answer(phy_item["id"], "c")
         self.assertEqual(q_repo.get_by_id(phy_item["id"])["selected_answer"], "C")
 
-        # Analytics returns real data for all 6 charts
+        # Analytics returns real data for all 6 charts (with full 2,122 syllabus baseline preserved)
         metrics = a_repo.get_dashboard_metrics()
-        self.assertEqual(metrics["total_questions"], 130)
+        self.assertEqual(metrics["total_questions"], 2122)
         self.assertEqual(metrics["completed_questions"], 10)
         self.assertEqual(len(metrics["weekly_activity"]), 7)
         self.assertEqual(len(metrics["monthly_progress"]), 30)
@@ -847,6 +847,253 @@ class TestALStudyManagerCore(unittest.TestCase):
         self.assertEqual(phy_2022_s["completed_numbers"], [2])
         self.assertEqual(phy_2022_s["remaining_numbers"], [1, 3, 4])
         self.assertEqual(phy_2022_s["pct"], 25)
+
+    def test_v4_youtube_player_google_json_colors_dark_mode_and_home_widgets(self) -> None:
+        import importlib.util
+        import json
+
+        from config import DARK_PALETTE, DEFAULT_HOME_WIDGETS, HOME_WIDGET_CATALOG, get_subject_visual
+        from database.repositories import SettingsRepository
+        from services.google_calendar_service import (
+            GoogleCalendarError,
+            GoogleCalendarService,
+            normalize_credentials_payload,
+        )
+
+        # 1. Pure dark palette (black / neutral zinc, not bluish-navy)
+        self.assertEqual(DARK_PALETTE["bg_main"], "#000000")
+        self.assertEqual(DARK_PALETTE["shell"], "#050507")
+        self.assertEqual(DARK_PALETTE["card"], "#0B0B0E")
+        self.assertEqual(DARK_PALETTE["soft_card"], "#121216")
+
+        # 2. 4 distinct subject colors for the 4 A/L subjects
+        subj_colors = {
+            sid: get_subject_visual(sid, theme="dark")["color"]
+            for sid in ("subj-pure-math", "subj-applied-math", "subj-physics", "subj-ict")
+        }
+        self.assertEqual(len(set(subj_colors.values())), 4)
+        self.assertEqual(subj_colors["subj-pure-math"], "#2563EB")
+        self.assertEqual(subj_colors["subj-applied-math"], "#8B5CF6")
+        self.assertEqual(subj_colors["subj-physics"], "#14B8A6")
+        self.assertEqual(subj_colors["subj-ict"], "#F59E0B")
+
+        # 3. Class recording_url persisted cleanly in SQLite schema v4
+        saved_cls = self.classes.upsert(
+            {
+                "id": "cls-rec-01",
+                "class_name": "Physics Mechanics Recording",
+                "subject_id": "subj-physics",
+                "teacher_name": "Mr. Perera",
+                "day_of_week": "Saturday",
+                "start_time": "08:00",
+                "end_time": "10:00",
+                "meeting_url": "https://zoom.us/j/123",
+                "recording_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                "reminder_minutes": 15,
+            }
+        )
+        self.assertEqual(saved_cls["recording_url"], "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        loaded_cls = self.classes.get_by_id("cls-rec-01")
+        self.assertIsNotNone(loaded_cls)
+        self.assertEqual(loaded_cls["recording_url"], "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+        # 4. Google OAuth credentials normalization accepts both 'installed' and 'web' JSONs
+        installed_norm, ports_inst = normalize_credentials_payload(
+            {
+                "installed": {
+                    "client_id": "12345.apps.googleusercontent.com",
+                    "client_secret": "sec-abc",
+                    "redirect_uris": ["http://localhost"],
+                }
+            }
+        )
+        self.assertIn("installed", installed_norm)
+        self.assertEqual(ports_inst, [])
+
+        web_norm, ports_web = normalize_credentials_payload(
+            {
+                "web": {
+                    "client_id": "99999.apps.googleusercontent.com",
+                    "client_secret": "sec-web",
+                    "redirect_uris": ["http://localhost:8080/callback"],
+                }
+            }
+        )
+        self.assertIn("installed", web_norm)
+        self.assertEqual(web_norm["installed"]["client_id"], "99999.apps.googleusercontent.com")
+        self.assertEqual(ports_web, [8080])
+
+        with self.assertRaises(GoogleCalendarError):
+            normalize_credentials_payload({"type": "service_account", "client_email": "bot@example.iam.gserviceaccount.com"})
+
+        cred_dest = Path(self.tmp.name) / "google" / "credentials.json"
+        tok_dest = Path(self.tmp.name) / "google" / "token.json"
+        web_json_src = Path(self.tmp.name) / "client_secret_web.json"
+        web_json_src.write_text(
+            json.dumps(
+                {
+                    "web": {
+                        "client_id": "7777.apps.googleusercontent.com",
+                        "client_secret": "sec-777",
+                        "redirect_uris": ["http://127.0.0.1:8765"],
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        g_svc = GoogleCalendarService(self.db, credentials_path=cred_dest, token_path=tok_dest)
+        g_svc.import_credentials_file(web_json_src)
+        stored_cred = json.loads(cred_dest.read_text(encoding="utf-8"))
+        self.assertIn("installed", stored_cred)
+        self.assertEqual(stored_cred["installed"]["client_id"], "7777.apps.googleusercontent.com")
+
+        # 5. Home widget settings defaults & persistence
+        settings_repo = SettingsRepository(self.db)
+        all_settings = settings_repo.all()
+        self.assertEqual(json.loads(all_settings["home_widgets"]), DEFAULT_HOME_WIDGETS)
+        self.assertIn("exam_countdown", [w["id"] for w in HOME_WIDGET_CATALOG])
+        custom_widgets = ["exam_countdown", "kpi_cards"]
+        settings_repo.set("home_widgets", json.dumps(custom_widgets))
+        self.assertEqual(json.loads(settings_repo.get("home_widgets", "[]")), custom_widgets)
+
+        # 6. UI YouTube player & widget parser checks when PySide6 is present
+        if importlib.util.find_spec("PySide6") is not None:
+            from ui.dashboard_view import parse_home_widget_ids
+            from ui.youtube_player import (
+                build_focus_player_html,
+                build_youtube_focus_injection_script,
+                extract_youtube_video_id,
+            )
+
+            self.assertEqual(extract_youtube_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), "dQw4w9WgXcQ")
+            self.assertEqual(extract_youtube_video_id("https://youtu.be/dQw4w9WgXcQ"), "dQw4w9WgXcQ")
+            self.assertEqual(extract_youtube_video_id("https://www.youtube.com/live/dQw4w9WgXcQ?si=1"), "dQw4w9WgXcQ")
+            html_doc = build_focus_player_html("dQw4w9WgXcQ", "Calculus Lecture", dark=True)
+            self.assertIn("rel: 0", html_doc)
+            self.assertIn('host: "https://www.youtube.com"', html_doc)
+            self.assertIn("setQuality(", html_doc)
+            self.assertIn("setSpeed(2)", html_doc)
+            self.assertIn("skipBy(-30)", html_doc)
+            self.assertIn("skipBy(30)", html_doc)
+            self.assertIn("end-shield", html_doc)
+            focus_js = build_youtube_focus_injection_script()
+            self.assertIn("__alFocusSkip", focus_js)
+            self.assertIn("__alFocusSpeed", focus_js)
+            self.assertIn("__alFocusQuality", focus_js)
+            self.assertIn("#al-end-shield", focus_js)
+            self.assertEqual(parse_home_widget_ids(json.dumps(["exam_countdown", "unknown_id", "kpi_cards"])), ["exam_countdown", "kpi_cards"])
+
+    def test_v5_daily_question_bank_and_dashboard_sync(self) -> None:
+        from datetime import date, timedelta
+
+        from config import DAILY_QUESTION_BANK, SUBJECT_PAPER_YEARS, SYLLABUS_TOTAL_QUESTIONS
+        from database.repositories import AnalyticsRepository, DailyQuestionBankRepository
+        from services.gamification_service import GamificationService
+
+        # Exact syllabus target totals:
+        # Physics 2010-2026: 17*50 + 17*4 = 850 + 68 = 918
+        # ICT 2011-2026:     16*50 + 16*4 = 800 + 64 = 864
+        # Pure 2010-2026:    17*10 = 170
+        # Applied 2010-2026: 17*10 = 170 -> Total = 2,122
+        self.assertEqual(SUBJECT_PAPER_YEARS["subj-ict"][0], 2011)
+        self.assertEqual(SUBJECT_PAPER_YEARS["subj-ict"][-1], 2026)
+        self.assertEqual(len(SUBJECT_PAPER_YEARS["subj-ict"]), 16)
+        self.assertEqual(SUBJECT_PAPER_YEARS["subj-physics"][0], 2010)
+        self.assertEqual(len(SUBJECT_PAPER_YEARS["subj-physics"]), 17)
+        self.assertEqual(SYLLABUS_TOTAL_QUESTIONS, 2122)
+
+        targets = {(e["subject_id"], e["question_type"]): int(e["target"]) for e in DAILY_QUESTION_BANK}
+        self.assertEqual(targets[("subj-physics", "mcq")], 850)
+        self.assertEqual(targets[("subj-physics", "structured")], 68)
+        self.assertEqual(targets[("subj-ict", "mcq")], 800)
+        self.assertEqual(targets[("subj-ict", "structured")], 64)
+        self.assertEqual(targets[("subj-pure-math", "short")], 170)
+        self.assertEqual(targets[("subj-applied-math", "short")], 170)
+
+        bank = DailyQuestionBankRepository(self.db)
+        analytics = AnalyticsRepository(self.db)
+        gam = GamificationService(self.db)
+
+        today = date.today().isoformat()
+        yesterday = (date.today() - timedelta(days=1)).isoformat()
+
+        # Baseline fresh Dashboard shows 2,122 total questions, 0 completed
+        m0 = analytics.get_dashboard_metrics(reference_date=date.today())
+        self.assertEqual(m0["total_questions"], 2122)
+        self.assertEqual(m0["completed_questions"], 0)
+
+        # ICT 2010 does not exist -> ignored safely
+        bank.toggle_tick("subj-ict", 2010, "mcq", 1, True, log_date=today)
+        # Valid ticks across years
+        bank.toggle_tick("subj-physics", 2024, "mcq", 1, True, log_date=today)
+        bank.toggle_tick("subj-physics", 2024, "mcq", 2, True, log_date=today)
+        bank.toggle_tick("subj-physics", 2024, "mcq", 2, False, log_date=today)  # untick
+        bank.bulk_set_year("subj-ict", 2023, "structured", True, log_date=today)  # +4
+        bank.bulk_set_year("subj-pure-math", 2022, "short", True, log_date=yesterday)  # +10
+        bank.toggle_tick("subj-applied-math", 2010, "short", 5, True, log_date=today)  # +1
+
+        ov_today = bank.get_overview(today)
+        self.assertEqual(ov_today["total_completed"], 1 + 4 + 10 + 1)
+        self.assertEqual(ov_today["total_remaining"], 2122 - 16)
+        self.assertEqual(ov_today["date_total"], 6)
+
+        # Dashboard analytics + yearly progress + streaks sync live
+        m1 = analytics.get_dashboard_metrics(reference_date=date.today())
+        self.assertEqual(m1["total_questions"], 2122)
+        self.assertEqual(m1["completed_questions"], 16)
+        self.assertEqual(m1["today_completed"], 6)
+        self.assertEqual(m1["active_question_dates"][today], 6)
+        self.assertEqual(m1["active_question_dates"][yesterday], 10)
+        subj_done = {s["id"]: s["completed"] for s in m1["subject_performance"]}
+        self.assertEqual(subj_done["subj-physics"], 1)
+        self.assertEqual(subj_done["subj-ict"], 4)
+        self.assertEqual(subj_done["subj-pure-math"], 10)
+        self.assertEqual(subj_done["subj-applied-math"], 1)
+        yr_done = {y["year"]: y["completed"] for y in m1["yearly_progress"]}
+        self.assertEqual(yr_done[2024], 1)
+        self.assertEqual(yr_done[2023], 4)
+        self.assertEqual(yr_done[2022], 10)
+        self.assertEqual(yr_done[2010], 1)
+
+        gam_res = gam.evaluate(m1)
+        self.assertEqual(gam_res["current_streak"], 2)
+
+        # Verify question_analysis per-subject & per-type breakdown
+        qa = m1["question_analysis"]
+        self.assertEqual(qa["total_questions"], 2122)
+        self.assertEqual(qa["completed"], 16)
+        self.assertEqual(qa["remaining"], 2106)
+        qa_by_id = {s["id"]: s for s in qa["by_subject"]}
+        self.assertEqual(qa_by_id["subj-physics"]["completed"], 1)
+        self.assertEqual(qa_by_id["subj-physics"]["target"], 918)
+        self.assertEqual(qa_by_id["subj-physics"]["remaining"], 917)
+        self.assertEqual(qa_by_id["subj-ict"]["completed"], 4)
+        self.assertEqual(qa_by_id["subj-ict"]["target"], 864)
+
+        # Verify merged deduplication across practice_questions & syllabus_question_ticks
+        from database.repositories import QuestionRepository
+
+        q_repo = QuestionRepository(self.db)
+        # Same question (#1 in Physics 2024 MCQ) must NOT double-count
+        q_repo.toggle_number_slot("subj-physics", 2024, "mcq", 1, True, event_date=today)
+        m_dup = analytics.get_dashboard_metrics(reference_date=date.today())
+        self.assertEqual(m_dup["completed_questions"], 16)
+        self.assertEqual(m_dup["today_completed"], 6)
+
+        # New question (#3 in Physics 2024 MCQ) from Papers Practice adds +1 cleanly to both Dashboard & Daily Questions
+        q_repo.toggle_number_slot("subj-physics", 2024, "mcq", 3, True, event_date=today)
+        m_merged = analytics.get_dashboard_metrics(reference_date=date.today())
+        self.assertEqual(m_merged["completed_questions"], 17)
+        self.assertEqual(m_merged["today_completed"], 7)
+        self.assertEqual(m_merged["question_analysis"]["remaining"], 2122 - 17)
+        ov_merged = bank.get_overview(today)
+        self.assertEqual(ov_merged["total_completed"], 17)
+
+        # Unticking #3 from Daily Questions clears practice_questions completion too
+        bank.toggle_tick("subj-physics", 2024, "mcq", 3, False, log_date=today)
+        m_after_untick = analytics.get_dashboard_metrics(reference_date=date.today())
+        self.assertEqual(m_after_untick["completed_questions"], 16)
+        self.assertEqual(q_repo.count_summary()["completed"], 1)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,10 @@
-import {PAST_PAPER_YEARS, type AppStoreState, type QuestionType} from '../types';
+import {
+  DAILY_QUESTION_BANK,
+  PAST_PAPER_YEARS,
+  SYLLABUS_TOTAL_QUESTIONS,
+  type AppStoreState,
+  type QuestionType,
+} from '../types';
 import {addDaysIso, todayIso} from '../storage';
 
 export interface SubjectVisual {
@@ -21,7 +27,7 @@ export const SUBJECT_VISUALS: Record<string, SubjectVisual> = {
     short: 'Pure Maths',
     color: '#2563EB',
     softLight: '#EFF6FF',
-    softDark: '#172554',
+    softDark: '#0C1933',
     textLight: '#1D4ED8',
     textDark: '#60A5FA',
     borderLight: '#BFDBFE',
@@ -33,7 +39,7 @@ export const SUBJECT_VISUALS: Record<string, SubjectVisual> = {
     short: 'Applied Maths',
     color: '#8B5CF6',
     softLight: '#F5F3FF',
-    softDark: '#2E1A47',
+    softDark: '#1D1230',
     textLight: '#7C3AED',
     textDark: '#A78BFA',
     borderLight: '#DDD6FE',
@@ -45,7 +51,7 @@ export const SUBJECT_VISUALS: Record<string, SubjectVisual> = {
     short: 'Physics',
     color: '#14B8A6',
     softLight: '#F0FDFA',
-    softDark: '#0F3333',
+    softDark: '#092222',
     textLight: '#0F766E',
     textDark: '#2DD4BF',
     borderLight: '#99F6E4',
@@ -57,7 +63,7 @@ export const SUBJECT_VISUALS: Record<string, SubjectVisual> = {
     short: 'ICT',
     color: '#F59E0B',
     softLight: '#FFFBEB',
-    softDark: '#3B280D',
+    softDark: '#261A07',
     textLight: '#B45309',
     textDark: '#FBBF24',
     borderLight: '#FDE68A',
@@ -79,9 +85,9 @@ export function getSubjectVisual(subjectId: string, name = '', dark = false) {
         name: name || 'General',
         short: name || 'General',
         color: '#2563EB',
-        soft: dark ? '#1E2D4A' : '#EFF6FF',
+        soft: dark ? '#16161D' : '#EFF6FF',
         text: dark ? '#60A5FA' : '#1D4ED8',
-        border: dark ? '#334155' : '#DBEAFE',
+        border: dark ? '#27272A' : '#DBEAFE',
       };
     }
   }
@@ -132,7 +138,7 @@ export const ACHIEVEMENT_DEFS = [
   {id: 'completed_100', title: '100 Questions Completed', desc: 'Complete 100 past-paper questions', metric: 'totalCompleted', target: 100, color: '#14B8A6'},
   {id: 'completed_500', title: '500 Questions Completed', desc: 'Master 500 past-paper questions', metric: 'totalCompleted', target: 500, color: '#F59E0B'},
   {id: 'streak_7', title: '7-Day Streak', desc: 'Practice questions 7 days in a row', metric: 'bestStreak', target: 7, color: '#22C55E'},
-  {id: 'streak_30', title: '30-Day Streak', desc: 'Practice questions 30 days in a row', metric: 'bestStreak', target: 30, color: '#172554'},
+  {id: 'streak_30', title: '30-Day Streak', desc: 'Practice questions 30 days in a row', metric: 'bestStreak', target: 30, color: '#38BDF8'},
   {id: 'daily_target', title: 'Daily Target Achieved', desc: 'Hit your daily practice target', metric: 'bestDailyRatio', target: 100, color: '#22C55E'},
   {id: 'papers_5', title: '5 Papers Completed', desc: 'Mark 5 full/teacher papers complete', metric: 'papersCompleted', target: 5, color: '#2563EB'},
 ] as const;
@@ -171,22 +177,238 @@ function getMondayIso(refIso: string): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+const BUCKET_SPEC_MAP = new Map<string, {perYear: number; years: Set<number>}>(
+  DAILY_QUESTION_BANK.map((b) => [
+    `${b.subject_id}:${b.question_type}`,
+    {perYear: b.per_year, years: new Set(b.years)},
+  ]),
+);
+
+const SYLLABUS_TARGET_BY_SUBJECT = DAILY_QUESTION_BANK.reduce<Record<string, number>>((acc, b) => {
+  acc[b.subject_id] = (acc[b.subject_id] || 0) + b.target;
+  return acc;
+}, {});
+
+export interface QuestionBucketAnalysis {
+  questionType: QuestionType;
+  label: string;
+  completed: number;
+  target: number;
+  remaining: number;
+  pct: number;
+}
+
+export interface SubjectQuestionAnalysis {
+  id: string;
+  name: string;
+  short: string;
+  color: string;
+  yearsLabel: string;
+  completed: number;
+  target: number;
+  remaining: number;
+  pct: number;
+  todayCount: number;
+  buckets: QuestionBucketAnalysis[];
+}
+
+export interface QuestionAnalysisSummary {
+  totalQuestions: number;
+  completed: number;
+  remaining: number;
+  pct: number;
+  todayCompleted: number;
+  bySubject: SubjectQuestionAnalysis[];
+}
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidCanonicalKey(sid: string, yr: number, qtype: string, num: number): boolean {
+  const spec = BUCKET_SPEC_MAP.get(`${sid}:${qtype}`);
+  return Boolean(spec && spec.years.has(yr) && Number.isInteger(num) && num >= 1 && num <= spec.perYear);
+}
+
+export function computeMergedQuestionStats(state: AppStoreState, referenceDate = todayIso()) {
+  const pqIdToKey = new Map<string, string>();
+  const mergedDates = new Map<string, string>();
+
+  let extraTotal = 0;
+  let extraCompleted = 0;
+  const extraSubjTotal: Record<string, number> = {};
+  const extraSubjDone: Record<string, number> = {};
+  const extraYearTotal = new Map<number, number>();
+  const extraYearDone = new Map<number, number>();
+  const unkeyedHistoryDates: string[] = [];
+
+  for (const q of state.practice_questions) {
+    const key = `${q.subject_id}:${q.year}:${q.question_type}:${q.question_number}`;
+    pqIdToKey.set(q.id, key);
+    if (isValidCanonicalKey(q.subject_id, q.year, q.question_type, q.question_number)) {
+      if (q.is_completed) {
+        const dt = q.completed_at ? q.completed_at.slice(0, 10) : '';
+        mergedDates.set(key, DATE_RE.test(dt) ? dt : 'previous');
+      }
+    } else {
+      extraTotal += 1;
+      extraSubjTotal[q.subject_id] = (extraSubjTotal[q.subject_id] || 0) + 1;
+      extraYearTotal.set(q.year, (extraYearTotal.get(q.year) || 0) + 1);
+      if (q.is_completed) {
+        extraCompleted += 1;
+        extraSubjDone[q.subject_id] = (extraSubjDone[q.subject_id] || 0) + 1;
+        extraYearDone.set(q.year, (extraYearDone.get(q.year) || 0) + 1);
+      }
+    }
+  }
+
+  for (const h of state.practice_history) {
+    if (!DATE_RE.test(h.event_date)) continue;
+    const qkey = pqIdToKey.get(h.question_id);
+    if (qkey) {
+      if (mergedDates.has(qkey)) {
+        mergedDates.set(qkey, h.event_date);
+      } else if (!isValidCanonicalKey(h.subject_id, h.year, h.question_type, 1)) {
+        unkeyedHistoryDates.push(h.event_date);
+      }
+    } else {
+      unkeyedHistoryDates.push(h.event_date);
+    }
+  }
+
+  for (const [key, dateVal] of Object.entries(state.syllabus_ticks || {})) {
+    if (!dateVal) continue;
+    const parts = key.split(':');
+    if (parts.length !== 4) continue;
+    const [sid, yrStr, qtype, numStr] = parts;
+    const yr = Number(yrStr);
+    const num = Number(numStr);
+    if (!isValidCanonicalKey(sid, yr, qtype, num)) continue;
+    const prev = mergedDates.get(key);
+    const chosenDate = DATE_RE.test(dateVal)
+      ? dateVal
+      : prev && DATE_RE.test(prev)
+        ? prev
+        : dateVal;
+    mergedDates.set(key, chosenDate);
+  }
+
+  const doneByBucket = new Map<string, number>();
+  const doneBySubject: Record<string, number> = {};
+  const doneByYear = new Map<number, number>();
+  const dateCounts = new Map<string, number>();
+  const todayBySubject: Record<string, number> = {};
+  const bucketYearTicks = new Map<string, Set<number>>();
+
+  for (const [key, dt] of mergedDates.entries()) {
+    const [sid, yrStr, qtype, numStr] = key.split(':');
+    const yr = Number(yrStr);
+    const num = Number(numStr);
+    const bucketKey = `${sid}:${qtype}`;
+    const byYearKey = `${sid}:${yr}:${qtype}`;
+
+    doneByBucket.set(bucketKey, (doneByBucket.get(bucketKey) || 0) + 1);
+    doneBySubject[sid] = (doneBySubject[sid] || 0) + 1;
+    doneByYear.set(yr, (doneByYear.get(yr) || 0) + 1);
+
+    let yrSet = bucketYearTicks.get(byYearKey);
+    if (!yrSet) {
+      yrSet = new Set<number>();
+      bucketYearTicks.set(byYearKey, yrSet);
+    }
+    yrSet.add(num);
+
+    if (DATE_RE.test(dt)) {
+      dateCounts.set(dt, (dateCounts.get(dt) || 0) + 1);
+      if (dt === referenceDate) {
+        todayBySubject[sid] = (todayBySubject[sid] || 0) + 1;
+      }
+    }
+  }
+
+  for (const dt of unkeyedHistoryDates) {
+    dateCounts.set(dt, (dateCounts.get(dt) || 0) + 1);
+  }
+
+  const totalQuestions = SYLLABUS_TOTAL_QUESTIONS + extraTotal;
+  const completedQuestions = mergedDates.size + extraCompleted;
+
+  const subjectOrder = ['subj-physics', 'subj-ict', 'subj-pure-math', 'subj-applied-math'];
+  const isDark = state.settings.theme === 'dark';
+  const bySubject: SubjectQuestionAnalysis[] = subjectOrder.map((sid) => {
+    const vis = getSubjectVisual(sid, '', isDark);
+    const specBuckets = DAILY_QUESTION_BANK.filter((b) => b.subject_id === sid);
+    const allYears = specBuckets[0]?.years ?? PAST_PAPER_YEARS;
+    const yearsLabel = `${allYears[0]}–${allYears[allYears.length - 1]}`;
+    const buckets: QuestionBucketAnalysis[] = specBuckets.map((b) => {
+      const done = doneByBucket.get(`${sid}:${b.question_type}`) || 0;
+      const rem = Math.max(0, b.target - done);
+      return {
+        questionType: b.question_type,
+        label: b.question_type === 'structured' ? 'Structured' : b.question_type === 'mcq' ? 'MCQ' : 'Short',
+        completed: done,
+        target: b.target,
+        remaining: rem,
+        pct: b.target > 0 ? Math.round((done / b.target) * 100) : 0,
+      };
+    });
+    const completed = buckets.reduce((a, b) => a + b.completed, 0);
+    const target = buckets.reduce((a, b) => a + b.target, 0);
+    const remaining = Math.max(0, target - completed);
+    return {
+      id: sid,
+      name: vis.name,
+      short: vis.short,
+      color: vis.color,
+      yearsLabel,
+      completed,
+      target,
+      remaining,
+      pct: target > 0 ? Math.round((completed / target) * 100) : 0,
+      todayCount: todayBySubject[sid] || 0,
+      buckets,
+    };
+  });
+
+  const questionAnalysis: QuestionAnalysisSummary = {
+    totalQuestions,
+    completed: completedQuestions,
+    remaining: Math.max(0, totalQuestions - completedQuestions),
+    pct: totalQuestions > 0 ? Math.round((completedQuestions / totalQuestions) * 100) : 0,
+    todayCompleted: dateCounts.get(referenceDate) || 0,
+    bySubject,
+  };
+
+  return {
+    mergedDates,
+    bucketYearTicks,
+    totalQuestions,
+    completedQuestions,
+    doneByBucket,
+    doneBySubject,
+    doneByYear,
+    dateCounts,
+    todayBySubject,
+    extraSubjTotal,
+    extraSubjDone,
+    extraYearTotal,
+    extraYearDone,
+    questionAnalysis,
+  };
+}
+
 export function computeAnalytics(state: AppStoreState) {
   const today = todayIso();
   const monday = getMondayIso(today);
   const dailyGoal = Math.max(1, state.settings.daily_question_target || 15);
   const weeklyGoal = Math.max(1, state.settings.weekly_question_goal || 90);
 
-  const totalQuestions = state.practice_questions.length;
-  const completedQuestions = state.practice_questions.filter((q) => q.is_completed).length;
+  const merged = computeMergedQuestionStats(state, today);
+  const totalQuestions = merged.totalQuestions;
+  const completedQuestions = merged.completedQuestions;
 
   const todayChecklist = state.daily_practice_items.filter((i) => i.practice_date === today);
   const todayChecklistDone = todayChecklist.filter((i) => i.is_completed).length;
 
-  const historyByDate = new Map<string, number>();
-  for (const h of state.practice_history) {
-    historyByDate.set(h.event_date, (historyByDate.get(h.event_date) || 0) + 1);
-  }
+  const historyByDate = merged.dateCounts;
   const todayHistoryDone = historyByDate.get(today) || 0;
   const todayCompleted = Math.max(todayChecklistDone, todayHistoryDone);
   const todayTarget = Math.max(todayChecklist.length, dailyGoal);
@@ -212,27 +434,27 @@ export function computeAnalytics(state: AppStoreState) {
 
   // C. Subject-wise Performance
   const subjectPerformance = state.subjects.map((s) => {
-    const qs = state.practice_questions.filter((q) => q.subject_id === s.id);
-    const done = qs.filter((q) => q.is_completed).length;
+    const done = (merged.doneBySubject[s.id] || 0) + (merged.extraSubjDone[s.id] || 0);
+    const total = (SYLLABUS_TARGET_BY_SUBJECT[s.id] || 0) + (merged.extraSubjTotal[s.id] || 0);
     const vis = getSubjectVisual(s.id, s.name);
     return {
       id: s.id,
       name: s.name,
       short: vis.short,
       color: vis.color,
-      total: qs.length,
+      total,
       completed: done,
     };
   });
 
   // E. Year-wise Past Paper Progress (2010–2026)
   const yearlyProgress = PAST_PAPER_YEARS.map((yr) => {
-    const qs = state.practice_questions.filter((q) => q.year === yr);
+    const syllabusTotalForYr = yr === 2010 ? 74 : 128;
     return {
       year: yr,
       label: String(yr).slice(2),
-      total: qs.length,
-      completed: qs.filter((q) => q.is_completed).length,
+      total: syllabusTotalForYr + (merged.extraYearTotal.get(yr) || 0),
+      completed: (merged.doneByYear.get(yr) || 0) + (merged.extraYearDone.get(yr) || 0),
     };
   });
 
@@ -300,6 +522,7 @@ export function computeAnalytics(state: AppStoreState) {
     papersCompleted,
     papersTotal,
     totalStudyHours: Number((totalStudySecs / 3600).toFixed(1)),
+    questionAnalysis: merged.questionAnalysis,
     weeklyActivity,
     monthlyProgress,
     subjectPerformance,

@@ -1269,9 +1269,9 @@ export function PapersView({state, onApplyState}: PapersViewProps) {
                                   border: `1px solid ${activeVis.border}`,
                                 }
                               : {
-                                  backgroundColor: isDark ? '#1F2937' : '#F8FAFC',
-                                  color: isDark ? '#E5E7EB' : '#1E293B',
-                                  border: `1px solid ${isDark ? '#334155' : '#E2E8F0'}`,
+                                  backgroundColor: isDark ? '#121216' : '#F8FAFC',
+                                  color: isDark ? '#FAFAFA' : '#1E293B',
+                                  border: `1px solid ${isDark ? '#27272A' : '#E2E8F0'}`,
                                 }
                       }
                     >
@@ -1305,9 +1305,9 @@ export function PapersView({state, onApplyState}: PapersViewProps) {
                       active
                         ? {backgroundColor: activeVis.color, color: '#FFFFFF', border: `1px solid ${activeVis.color}`}
                         : {
-                            backgroundColor: isDark ? '#1F2937' : '#F8FAFC',
-                            color: isDark ? '#E5E7EB' : '#1E293B',
-                            border: `1px solid ${isDark ? '#334155' : '#CBD5E1'}`,
+                            backgroundColor: isDark ? '#121216' : '#F8FAFC',
+                            color: isDark ? '#FAFAFA' : '#1E293B',
+                            border: `1px solid ${isDark ? '#27272A' : '#CBD5E1'}`,
                           }
                     }
                   >
@@ -1388,9 +1388,9 @@ export function PapersView({state, onApplyState}: PapersViewProps) {
                             border: `2px solid ${activeVis.color}`,
                           }
                         : {
-                            backgroundColor: isDark ? '#1F2937' : '#F8FAFC',
-                            color: isDark ? '#F3F4F6' : '#1E293B',
-                            border: `1.5px solid ${isDark ? '#334155' : '#CBD5E1'}`,
+                            backgroundColor: isDark ? '#121216' : '#F8FAFC',
+                            color: isDark ? '#FAFAFA' : '#1E293B',
+                            border: `1.5px solid ${isDark ? '#27272A' : '#CBD5E1'}`,
                           }
                     }
                   >

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QDate, Signal
+from PySide6.QtCore import QDate, QThread, Signal
+from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -30,6 +32,7 @@ from config import (
     GITHUB_REPO_OWNER,
     GOOGLE_CREDENTIALS_PATH,
     REMINDER_CHOICES,
+    get_subject_visual,
 )
 from database.repositories import SettingsRepository, SubjectRepository
 from i18n.translations import Translator
@@ -38,6 +41,25 @@ from services.google_calendar_service import GoogleCalendarError, GoogleCalendar
 from services.sync_service import SyncService
 from services.update_service import UpdateInfo, UpdateService
 from ui.update_dialog import UpdateCheckWorker, UpdateDialog
+
+
+class GoogleConnectWorker(QThread):
+    """Runs OAuth local-server browser flow off the main Qt UI thread so the window never freezes."""
+
+    completed = Signal(bool, str, str)  # ok, email_or_empty, error_message
+
+    def __init__(self, google_service: GoogleCalendarService) -> None:
+        super().__init__()
+        self.google_service = google_service
+
+    def run(self) -> None:
+        try:
+            res = self.google_service.connect()
+            self.completed.emit(True, str(res.get("email") or ""), "")
+        except GoogleCalendarError as exc:
+            self.completed.emit(False, "", str(exc))
+        except Exception as exc:
+            self.completed.emit(False, "", f"Google sign-in failed: {exc}")
 
 
 class SettingsView(QWidget):
@@ -63,8 +85,14 @@ class SettingsView(QWidget):
         self.google_service = google_service
         self.translator = translator
         self.update_service = update_service
+        self._theme = "light"
         self._update_worker: UpdateCheckWorker | None = None
+        self._google_worker: GoogleConnectWorker | None = None
         self._build_ui()
+
+    def set_theme(self, theme: str) -> None:
+        self._theme = "dark" if theme == "dark" else "light"
+        self.refresh()
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
@@ -390,8 +418,14 @@ class SettingsView(QWidget):
         self._subjects = self.subjects_repo.list_all()
         self.subject_list.clear()
         for subj in self._subjects:
+            vis = get_subject_visual(subj["id"], subj["name"], self._theme)
             label = f"{subj['parent_group']} — {subj['name']}" if subj["parent_group"] else subj["name"]
-            self.subject_list.addItem(label)
+            item = QListWidgetItem(label)
+            pix = QPixmap(14, 14)
+            pix.fill(QColor(vis["color"]))
+            item.setIcon(QIcon(pix))
+            item.setForeground(QColor(vis["text"]))
+            self.subject_list.addItem(item)
 
         status = self.sync_service.get_status()
         self.sync_info_lbl.setText(
@@ -413,31 +447,49 @@ class SettingsView(QWidget):
 
     def _select_credentials(self) -> None:
         file_path, _ = QFileDialog.getOpenFileName(
-            self, "Select Google Desktop OAuth credentials.json", "", "JSON Files (*.json)"
+            self, "Select Google OAuth credentials.json", "", "JSON Files (*.json)"
         )
         if not file_path:
             return
         try:
             dest = self.google_service.import_credentials_file(file_path)
-            QMessageBox.information(self, "Credentials Saved", f"Credentials copied safely to:\n{dest}")
             self.refresh()
+            reply = QMessageBox.question(
+                self,
+                "Credentials Saved",
+                f"Credentials validated & saved to:\n{dest}\n\nConnect your Google Account now?",
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                self._connect_google()
         except GoogleCalendarError as exc:
             QMessageBox.warning(self, "Invalid Credentials File", str(exc))
 
     def _connect_google(self) -> None:
-        try:
-            res = self.google_service.connect()
+        if self._google_worker is not None and self._google_worker.isRunning():
+            return
+        self.connect_gcal_btn.setEnabled(False)
+        self.connect_gcal_btn.setText("Waiting for Google sign-in...")
+        self.gcal_status_lbl.setText(
+            "Opening your default browser for Google sign-in. Complete authorization in the browser to connect."
+        )
+        self._google_worker = GoogleConnectWorker(self.google_service)
+        self._google_worker.completed.connect(self._on_google_connected)
+        self._google_worker.start()
+
+    def _on_google_connected(self, ok: bool, email: str, error_msg: str) -> None:
+        self.connect_gcal_btn.setText(self.translator.t("connect_google"))
+        if ok:
+            self.refresh()
+            self.settings_changed.emit()
             QMessageBox.information(
                 self,
                 "Google Calendar Connected",
-                f"Connected successfully as: {res.get('email') or 'Google Account'}\n\n"
+                f"Connected successfully as: {email or 'Google Account'}\n\n"
                 "You can now click Sync Now to push your classes and study events.",
             )
+        else:
             self.refresh()
-            self.settings_changed.emit()
-        except GoogleCalendarError as exc:
-            QMessageBox.warning(self, "Google Calendar Connection", str(exc))
-            self.refresh()
+            QMessageBox.warning(self, "Google Calendar Connection", error_msg or "Connection cancelled or failed.")
 
     def _sync_google(self) -> None:
         self.google_service.materialize_recurring_schedule_events()

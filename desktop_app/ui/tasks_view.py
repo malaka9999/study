@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date
 
 from PySide6.QtCore import QDate
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -26,7 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from config import TASK_PRIORITIES
+from config import TASK_PRIORITIES, get_subject_visual
 from database.repositories import SubjectRepository, TaskRepository, TaskTemplateRepository
 from i18n.translations import Translator
 
@@ -110,8 +111,13 @@ class TasksView(QWidget):
         self.templates_repo = templates_repo
         self.subjects_repo = subjects_repo
         self.translator = translator
+        self._theme = "light"
         self._current_tasks: list[dict] = []
         self._build_ui()
+
+    def set_theme(self, theme: str) -> None:
+        self._theme = "dark" if theme == "dark" else "light"
+        self.refresh()
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -210,10 +216,14 @@ class TasksView(QWidget):
         self._current_tasks = self.tasks_repo.list_tasks(scope=scope, target_date=date.today().isoformat())
         self.table.setRowCount(len(self._current_tasks))
         for i, task in enumerate(self._current_tasks):
+            vis = get_subject_visual(task.get("subject_id"), task.get("subject_name", ""), self._theme)
             status = "Yes" if task["is_completed"] else "No"
             self.table.setItem(i, 0, QTableWidgetItem(status))
             self.table.setItem(i, 1, QTableWidgetItem(task["title"]))
-            self.table.setItem(i, 2, QTableWidgetItem(task.get("subject_name", "General")))
+            subj_item = QTableWidgetItem(task.get("subject_name", "General"))
+            subj_item.setForeground(QColor(vis["text"]))
+            subj_item.setBackground(QColor(vis["soft"]))
+            self.table.setItem(i, 2, subj_item)
             self.table.setItem(i, 3, QTableWidgetItem(task["task_date"]))
             self.table.setItem(i, 4, QTableWidgetItem(task["priority"]))
             self.table.setItem(i, 5, QTableWidgetItem(task.get("reminder_time") or "—"))

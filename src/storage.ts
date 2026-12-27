@@ -1,4 +1,4 @@
-import type {AppStoreState, CalendarEvent} from './types';
+import {DEFAULT_HOME_WIDGETS, type AppStoreState, type CalendarEvent} from './types';
 
 const STORAGE_KEY = 'al_study_manager_state_v1';
 
@@ -211,6 +211,7 @@ export function createInitialState(): AppStoreState {
         start_time: '08:00',
         end_time: '11:00',
         meeting_url: 'https://zoom.us',
+        recording_url: '',
         reminder_minutes: 15,
         google_event_id: null,
       },
@@ -223,6 +224,7 @@ export function createInitialState(): AppStoreState {
         start_time: '14:00',
         end_time: '17:00',
         meeting_url: 'https://meet.google.com',
+        recording_url: '',
         reminder_minutes: 20,
         google_event_id: null,
       },
@@ -273,6 +275,7 @@ export function createInitialState(): AppStoreState {
     practice_questions: [],
     daily_practice_items: [],
     practice_history: [],
+    syllabus_ticks: {},
     achievements: [],
     study_sessions: [
       {
@@ -363,6 +366,7 @@ export function createInitialState(): AppStoreState {
       daily_dist_ict: 4,
       weekly_question_goal: 90,
       personal_best_daily: 0,
+      home_widgets: [...DEFAULT_HOME_WIDGETS],
     },
     sync_queue: [],
   };
@@ -401,9 +405,21 @@ export function loadStore(): AppStoreState {
       practice_questions: Array.isArray(parsed.practice_questions) ? parsed.practice_questions : [],
       daily_practice_items: Array.isArray(parsed.daily_practice_items) ? parsed.daily_practice_items : [],
       practice_history: Array.isArray(parsed.practice_history) ? parsed.practice_history : [],
+      syllabus_ticks:
+        parsed.syllabus_ticks && typeof parsed.syllabus_ticks === 'object' && !Array.isArray(parsed.syllabus_ticks)
+          ? parsed.syllabus_ticks
+          : {},
       achievements: Array.isArray(parsed.achievements) ? parsed.achievements : [],
       study_sessions: Array.isArray(parsed.study_sessions) ? parsed.study_sessions : base.study_sessions,
-      settings: parsed.settings ? {...base.settings, ...parsed.settings} : base.settings,
+      settings: parsed.settings
+        ? {
+            ...base.settings,
+            ...parsed.settings,
+            home_widgets: Array.isArray(parsed.settings.home_widgets)
+              ? parsed.settings.home_widgets
+              : base.settings.home_widgets,
+          }
+        : base.settings,
       sync_queue: Array.isArray(parsed.sync_queue) ? parsed.sync_queue : [],
     };
   } catch {

@@ -11,24 +11,27 @@ import {
   FileText,
   GraduationCap,
   LayoutDashboard,
+  ListChecks,
   Maximize2,
   Moon,
+  Play,
   Plus,
   Settings as SettingsIcon,
   Sun,
-  Target,
   Trash2,
   Upload,
 } from 'lucide-react';
 import type {User} from 'firebase/auth';
 import {CalendarView} from './components/CalendarView';
 import {CsvManagerView} from './components/CsvManagerView';
-import {DailyPracticeView} from './components/DailyPracticeView';
+import {DailyQuestionsView} from './components/DailyQuestionsView';
 import {DashboardView} from './components/DashboardView';
 import {FullscreenTimer} from './components/FullscreenTimer';
 import {PapersView} from './components/PapersView';
 import {SettingsView} from './components/SettingsView';
 import {SourceExplorer} from './components/SourceExplorer';
+import {YouTubeFocusPlayer} from './components/YouTubeFocusPlayer';
+import {getSubjectVisual} from './utils/gamification';
 import type {ImportEntityType} from './csvUtils';
 import {TRANSLATIONS} from './i18n';
 import {
@@ -109,7 +112,14 @@ export default function App() {
   const [clsStart, setClsStart] = useState('08:00');
   const [clsEnd, setClsEnd] = useState('10:00');
   const [clsUrl, setClsUrl] = useState('');
+  const [clsRecordingUrl, setClsRecordingUrl] = useState('');
   const [clsReminder, setClsReminder] = useState('15');
+  const [classesTab, setClassesTab] = useState<'recordings' | 'manage'>('recordings');
+  const [playerLaunch, setPlayerLaunch] = useState<{url: string; title: string; seq: number}>({
+    url: '',
+    title: '',
+    seq: 0,
+  });
 
   // Real Google Calendar OAuth & sync state (token lives in-memory inside googleAuth.ts ONLY)
   const [googleUser, setGoogleUser] = useState<User | null>(null);
@@ -590,6 +600,7 @@ export default function App() {
       start_time: clsStart,
       end_time: clsEnd,
       meeting_url: clsUrl.trim(),
+      recording_url: clsRecordingUrl.trim(),
       reminder_minutes: Number(clsReminder) || 15,
       google_event_id: null,
     };
@@ -597,23 +608,24 @@ export default function App() {
     setClsName('');
     setClsTeacher('');
     setClsUrl('');
+    setClsRecordingUrl('');
     setShowClassForm(false);
   };
 
-  // Primary 6 navigation sections requested by user
+  // Primary navigation sections (Classes included directly in main navigation)
   const primaryNavItems: {key: NavKey; label: string; icon: typeof LayoutDashboard}[] = [
     {key: 'dashboard', label: t.nav_dashboard, icon: LayoutDashboard},
-    {key: 'daily_practice', label: t.nav_daily_practice, icon: Target},
+    {key: 'daily_questions', label: t.nav_daily_questions, icon: ListChecks},
     {key: 'calendar', label: t.nav_calendar, icon: Calendar},
     {key: 'tasks', label: t.nav_tasks, icon: CheckSquare},
     {key: 'tracker', label: t.nav_tracker, icon: Clock},
+    {key: 'classes', label: t.nav_classes, icon: CalendarClock},
     {key: 'papers', label: t.nav_papers, icon: FileText},
     {key: 'settings', label: t.nav_settings, icon: SettingsIcon},
   ];
 
-  // Preserved secondary utilities
+  // Secondary utilities
   const utilityNavItems: {key: NavKey; label: string; icon: typeof LayoutDashboard}[] = [
-    {key: 'classes', label: t.nav_classes, icon: CalendarClock},
     {key: 'csv', label: t.nav_csv, icon: FileSpreadsheet},
     {key: 'source', label: t.nav_source, icon: Code2},
   ];
@@ -630,9 +642,9 @@ export default function App() {
         : 'Local only — connect Google Calendar in Settings';
 
   return (
-    /* Outer #F5F8FF Frame wrapping the Large White Rounded Application Container */
-    <div className="min-h-screen bg-[#F5F8FF] p-3 text-[#1E293B] sm:p-5 lg:p-6">
-      <div className="mx-auto flex min-h-[calc(100vh-3rem)] max-w-[1440px] flex-col overflow-hidden rounded-[28px] border border-[#DBEAFE] bg-[#FFFFFF] app-shell-shadow lg:flex-row">
+    /* Full-Screen Frame wrapping the Application Container */
+    <div className="min-h-screen bg-[#F5F8FF] p-2 text-[#1E293B] sm:p-3">
+      <div className="flex min-h-[calc(100vh-1rem)] w-full flex-col overflow-hidden rounded-[24px] border border-[#DBEAFE] bg-[#FFFFFF] app-shell-shadow sm:min-h-[calc(100vh-1.5rem)] lg:flex-row">
         {/* FLOATING ROUNDED #EAF2FF LEFT SIDEBAR (matching reference screenshots) */}
         <aside className="m-3 flex shrink-0 flex-col rounded-[22px] border border-[#DBEAFE] bg-[#EAF2FF] px-3.5 py-5 lg:my-4 lg:ml-4 lg:mr-0 lg:w-[238px]">
           {/* App Brand Logo */}
@@ -742,8 +754,8 @@ export default function App() {
         </aside>
 
         {/* MAIN CONTENT AREA */}
-        <main className="min-w-0 flex-1 overflow-y-auto bg-[#FFFFFF] p-5 sm:p-6 lg:p-7">
-          <div className="mx-auto max-w-[1160px] space-y-5">
+        <main className="min-w-0 flex-1 overflow-y-auto bg-[#FFFFFF] p-4 sm:p-5 lg:p-6">
+          <div className="w-full space-y-5">
             {/* ==================== DASHBOARD (ANALYTICS + GAMIFICATION) ==================== */}
             {nav === 'dashboard' && (
               <DashboardView
@@ -760,17 +772,17 @@ export default function App() {
                 onOpenTimer={openQuickStudy}
                 onToggleTask={handleToggleTask}
                 onAddPreset={handleAddPresetTask}
+                onSaveWidgets={(widgetIds) =>
+                  setState((prev) => ({
+                    ...prev,
+                    settings: {...prev.settings, home_widgets: widgetIds},
+                  }))
+                }
               />
             )}
 
-            {/* ==================== DAILY QUESTION PRACTICE ==================== */}
-            {nav === 'daily_practice' && (
-              <DailyPracticeView
-                state={state}
-                onApplyState={setState}
-                onOpenPapers={() => setNav('papers')}
-              />
-            )}
+            {/* ==================== DAILY QUESTIONS TRACKER ==================== */}
+            {nav === 'daily_questions' && <DailyQuestionsView state={state} onApplyState={setState} />}
 
             {/* ==================== CALENDAR (IMAGE 2 INSPIRED) ==================== */}
             {nav === 'calendar' && (
@@ -947,38 +959,57 @@ export default function App() {
                           </td>
                         </tr>
                       ) : (
-                        filteredTasks.map((task) => (
-                          <tr key={task.id} className="hover:bg-[#F5F8FF]">
-                            <td className="px-4 py-3">
-                              <input
-                                type="checkbox"
-                                checked={task.is_completed}
-                                onChange={() => handleToggleTask(task.id)}
-                                className="h-4 w-4 rounded border-[#DBEAFE] accent-[#2563EB]"
-                              />
-                            </td>
-                            <td
-                              className={`px-4 py-3 font-medium ${
-                                task.is_completed ? 'text-[#64748B] line-through' : 'text-[#1E293B]'
-                              }`}
-                            >
-                              {task.title}
-                            </td>
-                            <td className="px-4 py-3 text-[#1E293B]">{subjectName(task.subject_id)}</td>
-                            <td className="px-4 py-3 font-mono text-xs text-[#64748B] tabular-nums">{task.task_date}</td>
-                            <td className="px-4 py-3 text-xs font-semibold text-[#2563EB]">{task.priority}</td>
-                            <td className="px-4 py-3 text-right">
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteTask(task.id)}
-                                className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
-                                aria-label={`Delete ${task.title}`}
+                        filteredTasks.map((task) => {
+                          const vis = getSubjectVisual(
+                            task.subject_id,
+                            subjectName(task.subject_id),
+                            state.settings.theme === 'dark',
+                          );
+                          return (
+                            <tr key={task.id} className="hover:bg-[#F5F8FF]">
+                              <td className="px-4 py-3">
+                                <input
+                                  type="checkbox"
+                                  checked={task.is_completed}
+                                  onChange={() => handleToggleTask(task.id)}
+                                  className="h-4 w-4 rounded border-[#DBEAFE] accent-[#2563EB]"
+                                />
+                              </td>
+                              <td
+                                className={`px-4 py-3 font-medium ${
+                                  task.is_completed ? 'text-[#64748B] line-through' : 'text-[#1E293B]'
+                                }`}
                               >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            </td>
-                          </tr>
-                        ))
+                                {task.title}
+                              </td>
+                              <td className="px-4 py-3">
+                                <span
+                                  className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-0.5 text-xs font-bold"
+                                  style={{
+                                    backgroundColor: vis.soft,
+                                    color: vis.text,
+                                    border: `1px solid ${vis.border}`,
+                                  }}
+                                >
+                                  <span className="h-2 w-2 rounded-full" style={{backgroundColor: vis.color}} />
+                                  {subjectName(task.subject_id)}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 font-mono text-xs text-[#64748B] tabular-nums">{task.task_date}</td>
+                              <td className="px-4 py-3 text-xs font-semibold text-[#2563EB]">{task.priority}</td>
+                              <td className="px-4 py-3 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteTask(task.id)}
+                                  className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
+                                  aria-label={`Delete ${task.title}`}
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
@@ -1022,14 +1053,24 @@ export default function App() {
                 </div>
 
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
-                  {['Pure Mathematics', 'Applied Mathematics', 'Physics', 'ICT'].map((name) => (
-                    <div key={name} className="rounded-2xl border border-[#DBEAFE] bg-[#FFFFFF] p-5 card-shadow">
-                      <p className="text-xs font-semibold text-[#64748B]">{name}</p>
-                      <p className="mt-2 font-mono text-2xl font-bold text-[#1E293B] tabular-nums">
-                        {((weekSummary.bySubject[name] || 0) / 3600).toFixed(2)} h
-                      </p>
-                    </div>
-                  ))}
+                  {['Pure Mathematics', 'Applied Mathematics', 'Physics', 'ICT'].map((name) => {
+                    const vis = getSubjectVisual('', name, state.settings.theme === 'dark');
+                    return (
+                      <div
+                        key={name}
+                        className="rounded-2xl border bg-[#FFFFFF] p-5 card-shadow"
+                        style={{borderColor: vis.border, borderLeftWidth: 4, borderLeftColor: vis.color}}
+                      >
+                        <p className="flex items-center gap-1.5 text-xs font-bold" style={{color: vis.text}}>
+                          <span className="h-2.5 w-2.5 rounded-full" style={{backgroundColor: vis.color}} />
+                          {name}
+                        </p>
+                        <p className="mt-2 font-mono text-2xl font-bold text-[#1E293B] tabular-nums">
+                          {((weekSummary.bySubject[name] || 0) / 3600).toFixed(2)} h
+                        </p>
+                      </div>
+                    );
+                  })}
                   <div className="rounded-2xl border border-[#2563EB] bg-[#2563EB] p-5 text-[#FFFFFF] card-shadow">
                     <p className="text-xs font-semibold text-[#DBEAFE]">Total Weekly Hours</p>
                     <p className="mt-2 font-mono text-2xl font-bold tabular-nums">
@@ -1073,32 +1114,48 @@ export default function App() {
               </div>
             )}
 
-            {/* ==================== ONLINE CLASSES ==================== */}
+            {/* ==================== CLASSES: WATCH RECORDINGS vs ADD & MANAGE CLASSES ==================== */}
             {nav === 'classes' && (
-              <div className="space-y-6">
+              <div className="space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <div>
                     <h1 className="text-2xl font-bold tracking-tight text-[#1E293B]">{t.nav_classes}</h1>
                     <p className="mt-1 text-sm text-[#64748B]">
-                      Reusable weekly schedule — classes also appear automatically on your Calendar grid.
+                      Watch YouTube class recordings distraction-free (2x speed, skips, mobile data pack ready) or manage your class schedule.
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex rounded-xl border border-[#DBEAFE] bg-[#F5F8FF] p-1">
+                      <button
+                        type="button"
+                        onClick={() => setClassesTab('recordings')}
+                        className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors ${
+                          classesTab === 'recordings'
+                            ? 'bg-[#2563EB] text-[#FFFFFF]'
+                            : 'text-[#64748B] hover:text-[#1E293B]'
+                        }`}
+                      >
+                        Watch Class Recordings
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setClassesTab('manage')}
+                        className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors ${
+                          classesTab === 'manage'
+                            ? 'bg-[#2563EB] text-[#FFFFFF]'
+                            : 'text-[#64748B] hover:text-[#1E293B]'
+                        }`}
+                      >
+                        Add &amp; Manage Classes
+                      </button>
+                    </div>
                     <button
                       type="button"
                       onClick={() => {
-                        setCsvInitialType('online_classes');
-                        setNav('csv');
+                        setClassesTab('manage');
+                        setShowClassForm(true);
                       }}
-                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3.5 py-2 text-sm font-medium text-[#1E293B] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
-                    >
-                      <Upload className="h-4 w-4 text-[#2563EB]" />
-                      Import CSV
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowClassForm((v) => !v)}
-                      className="inline-flex items-center gap-2 whitespace-nowrap rounded-xl bg-[#2563EB] px-4 py-2 text-sm font-semibold text-[#FFFFFF] hover:bg-[#1D4ED8]"
+                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-[#2563EB] px-4 py-2 text-xs font-bold text-[#FFFFFF] hover:bg-[#1D4ED8]"
                     >
                       <Plus className="h-4 w-4" />
                       Add Class
@@ -1106,137 +1163,290 @@ export default function App() {
                   </div>
                 </div>
 
-                {showClassForm && (
-                  <form
-                    onSubmit={handleAddClass}
-                    className="grid grid-cols-1 gap-4 rounded-2xl border border-[#DBEAFE] bg-[#FFFFFF] p-5 card-shadow md:grid-cols-4"
-                  >
-                    <input
-                      required
-                      placeholder="Class name *"
-                      value={clsName}
-                      onChange={(e) => setClsName(e.target.value)}
-                      className="rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3 py-2 text-sm text-[#1E293B] focus:border-[#2563EB] focus:outline-none md:col-span-2"
+                {/* SUB-TAB 1: WATCH CLASS RECORDINGS (DISTRACTION-FREE YOUTUBE PLAYER) */}
+                {classesTab === 'recordings' && (
+                  <div className="space-y-4">
+                    <YouTubeFocusPlayer
+                      externalUrl={playerLaunch.url}
+                      externalTitle={playerLaunch.title}
+                      externalTrigger={playerLaunch.seq}
                     />
-                    <select
-                      value={clsSubject}
-                      onChange={(e) => setClsSubject(e.target.value)}
-                      className="rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3 py-2 text-sm text-[#1E293B]"
-                    >
-                      {state.subjects.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      placeholder="Teacher name"
-                      value={clsTeacher}
-                      onChange={(e) => setClsTeacher(e.target.value)}
-                      className="rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3 py-2 text-sm text-[#1E293B]"
-                    />
-                    <select
-                      value={clsDay}
-                      onChange={(e) => setClsDay(e.target.value)}
-                      className="rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3 py-2 text-sm text-[#1E293B]"
-                    >
-                      {DAYS_OF_WEEK.map((d) => (
-                        <option key={d} value={d}>
-                          {d}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="time"
-                      value={clsStart}
-                      onChange={(e) => setClsStart(e.target.value)}
-                      className="rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3 py-2 text-sm text-[#1E293B]"
-                    />
-                    <input
-                      type="time"
-                      value={clsEnd}
-                      onChange={(e) => setClsEnd(e.target.value)}
-                      className="rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3 py-2 text-sm text-[#1E293B]"
-                    />
-                    <input
-                      type="number"
-                      min="0"
-                      placeholder="Reminder mins"
-                      value={clsReminder}
-                      onChange={(e) => setClsReminder(e.target.value)}
-                      className="rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3 py-2 text-sm text-[#1E293B]"
-                    />
-                    <input
-                      placeholder="Meeting URL (https://...)"
-                      value={clsUrl}
-                      onChange={(e) => setClsUrl(e.target.value)}
-                      className="rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3 py-2 text-sm text-[#1E293B] md:col-span-3"
-                    />
-                    <button
-                      type="submit"
-                      className="rounded-xl bg-[#2563EB] px-4 py-2 text-sm font-semibold text-[#FFFFFF] hover:bg-[#1D4ED8]"
-                    >
-                      Save Class
-                    </button>
-                  </form>
+
+                    <section className="rounded-2xl border border-[#DBEAFE] bg-[#FFFFFF] p-4 sm:p-5 card-shadow space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="text-sm font-bold text-[#1E293B]">Saved Class Recordings</h2>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setClassesTab('manage');
+                            setShowClassForm(true);
+                          }}
+                          className="text-xs font-bold text-[#2563EB] hover:underline"
+                        >
+                          + Add Class with Recording Link
+                        </button>
+                      </div>
+                      {state.classes.some((c) => Boolean(c.recording_url?.trim())) ? (
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                          {state.classes
+                            .filter((c) => Boolean(c.recording_url?.trim()))
+                            .map((cls) => {
+                              const vis = getSubjectVisual(
+                                cls.subject_id,
+                                subjectName(cls.subject_id),
+                                state.settings.theme === 'dark',
+                              );
+                              return (
+                                <button
+                                  key={cls.id}
+                                  type="button"
+                                  onClick={() =>
+                                    setPlayerLaunch((p) => ({
+                                      url: cls.recording_url || '',
+                                      title: cls.class_name,
+                                      seq: p.seq + 1,
+                                    }))
+                                  }
+                                  className="flex items-center justify-between gap-3 rounded-xl border border-[#DBEAFE] bg-[#F5F8FF] p-3 text-left hover:border-[#2563EB]"
+                                  style={{borderLeftWidth: 4, borderLeftColor: vis.color}}
+                                >
+                                  <div className="min-w-0">
+                                    <p className="truncate text-xs font-bold text-[#1E293B]">{cls.class_name}</p>
+                                    <p className="truncate text-[11px] font-semibold" style={{color: vis.text}}>
+                                      {subjectName(cls.subject_id)} {cls.teacher_name ? `· ${cls.teacher_name}` : ''}
+                                    </p>
+                                  </div>
+                                  <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#2563EB] px-2.5 py-1 text-[11px] font-bold text-[#FFFFFF]">
+                                    <Play className="h-3 w-3" />
+                                    Watch
+                                  </span>
+                                </button>
+                              );
+                            })}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-[#64748B]">
+                          No saved recording links yet — paste any YouTube link in the player above, or switch to{' '}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setClassesTab('manage');
+                              setShowClassForm(true);
+                            }}
+                            className="font-bold text-[#2563EB] hover:underline"
+                          >
+                            Add &amp; Manage Classes
+                          </button>{' '}
+                          to save class recording URLs.
+                        </p>
+                      )}
+                    </section>
+                  </div>
                 )}
 
-                <div className="overflow-x-auto rounded-2xl border border-[#DBEAFE] bg-[#FFFFFF] card-shadow">
-                  <table className="w-full text-left text-sm">
-                    <thead className="border-b border-[#DBEAFE] bg-[#F5F8FF] text-xs font-semibold text-[#64748B]">
-                      <tr>
-                        <th className="px-4 py-3">Day</th>
-                        <th className="px-4 py-3">Time</th>
-                        <th className="px-4 py-3">Class</th>
-                        <th className="px-4 py-3">Subject</th>
-                        <th className="px-4 py-3">Teacher</th>
-                        <th className="px-4 py-3">Reminder</th>
-                        <th className="px-4 py-3 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#EFF6FF]">
-                      {state.classes.map((cls) => (
-                        <tr key={cls.id} className="hover:bg-[#F5F8FF]">
-                          <td className="px-4 py-3 font-semibold text-[#1E293B]">{cls.day_of_week}</td>
-                          <td className="px-4 py-3 font-mono text-xs text-[#64748B] tabular-nums">
-                            {cls.start_time}–{cls.end_time}
-                          </td>
-                          <td className="px-4 py-3 font-medium text-[#1E293B]">{cls.class_name}</td>
-                          <td className="px-4 py-3 text-[#1E293B]">{subjectName(cls.subject_id)}</td>
-                          <td className="px-4 py-3 text-[#1E293B]">{cls.teacher_name || '—'}</td>
-                          <td className="px-4 py-3 text-xs text-[#64748B]">{cls.reminder_minutes} min before</td>
-                          <td className="px-4 py-3 text-right">
-                            <div className="inline-flex items-center gap-2">
-                              {cls.meeting_url && (
-                                <a
-                                  href={cls.meeting_url}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex items-center gap-1 rounded-lg border border-[#DBEAFE] bg-[#FFFFFF] px-2.5 py-1 text-xs font-semibold text-[#2563EB] hover:bg-[#EFF6FF]"
-                                >
-                                  Open <ExternalLink className="h-3 w-3" />
-                                </a>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setState((prev) => ({
-                                    ...prev,
-                                    classes: prev.classes.filter((c) => c.id !== cls.id),
-                                  }))
-                                }
-                                className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
-                                aria-label={`Delete ${cls.class_name}`}
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                {/* SUB-TAB 2: ADD & MANAGE CLASSES */}
+                {classesTab === 'manage' && (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCsvInitialType('online_classes');
+                          setNav('csv');
+                        }}
+                        className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3.5 py-2 text-xs font-semibold text-[#1E293B] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
+                      >
+                        <Upload className="h-4 w-4 text-[#2563EB]" />
+                        Import CSV
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowClassForm((v) => !v)}
+                        className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3.5 py-2 text-xs font-bold text-[#2563EB] hover:bg-[#EFF6FF]"
+                      >
+                        <Plus className="h-4 w-4" />
+                        {showClassForm ? 'Hide Form' : 'New Class Form'}
+                      </button>
+                    </div>
+
+                    {showClassForm && (
+                      <form
+                        onSubmit={handleAddClass}
+                        className="grid grid-cols-1 gap-4 rounded-2xl border border-[#DBEAFE] bg-[#FFFFFF] p-5 card-shadow md:grid-cols-4"
+                      >
+                        <input
+                          required
+                          placeholder="Class name *"
+                          value={clsName}
+                          onChange={(e) => setClsName(e.target.value)}
+                          className="rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3 py-2 text-sm text-[#1E293B] focus:border-[#2563EB] focus:outline-none md:col-span-2"
+                        />
+                        <select
+                          value={clsSubject}
+                          onChange={(e) => setClsSubject(e.target.value)}
+                          className="rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3 py-2 text-sm text-[#1E293B]"
+                        >
+                          {state.subjects.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          placeholder="Teacher name"
+                          value={clsTeacher}
+                          onChange={(e) => setClsTeacher(e.target.value)}
+                          className="rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3 py-2 text-sm text-[#1E293B]"
+                        />
+                        <select
+                          value={clsDay}
+                          onChange={(e) => setClsDay(e.target.value)}
+                          className="rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3 py-2 text-sm text-[#1E293B]"
+                        >
+                          {DAYS_OF_WEEK.map((d) => (
+                            <option key={d} value={d}>
+                              {d}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="time"
+                          value={clsStart}
+                          onChange={(e) => setClsStart(e.target.value)}
+                          className="rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3 py-2 text-sm text-[#1E293B]"
+                        />
+                        <input
+                          type="time"
+                          value={clsEnd}
+                          onChange={(e) => setClsEnd(e.target.value)}
+                          className="rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3 py-2 text-sm text-[#1E293B]"
+                        />
+                        <input
+                          type="number"
+                          min="0"
+                          placeholder="Reminder mins"
+                          value={clsReminder}
+                          onChange={(e) => setClsReminder(e.target.value)}
+                          className="rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3 py-2 text-sm text-[#1E293B]"
+                        />
+                        <input
+                          placeholder="Meeting URL (https://...)"
+                          value={clsUrl}
+                          onChange={(e) => setClsUrl(e.target.value)}
+                          className="rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3 py-2 text-sm text-[#1E293B] md:col-span-2"
+                        />
+                        <input
+                          placeholder="YouTube Recording URL (optional)"
+                          value={clsRecordingUrl}
+                          onChange={(e) => setClsRecordingUrl(e.target.value)}
+                          className="rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3 py-2 text-sm text-[#1E293B] md:col-span-2"
+                        />
+                        <button
+                          type="submit"
+                          className="rounded-xl bg-[#2563EB] px-4 py-2 text-sm font-semibold text-[#FFFFFF] hover:bg-[#1D4ED8] md:col-span-4"
+                        >
+                          Save Class
+                        </button>
+                      </form>
+                    )}
+
+                    <div className="overflow-x-auto rounded-2xl border border-[#DBEAFE] bg-[#FFFFFF] card-shadow">
+                      <table className="w-full text-left text-sm">
+                        <thead className="border-b border-[#DBEAFE] bg-[#F5F8FF] text-xs font-semibold text-[#64748B]">
+                          <tr>
+                            <th className="px-4 py-3">Day</th>
+                            <th className="px-4 py-3">Time</th>
+                            <th className="px-4 py-3">Class</th>
+                            <th className="px-4 py-3">Subject</th>
+                            <th className="px-4 py-3">Teacher</th>
+                            <th className="px-4 py-3">Recording</th>
+                            <th className="px-4 py-3 text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#EFF6FF]">
+                          {state.classes.map((cls) => {
+                            const vis = getSubjectVisual(
+                              cls.subject_id,
+                              subjectName(cls.subject_id),
+                              state.settings.theme === 'dark',
+                            );
+                            return (
+                              <tr key={cls.id} className="hover:bg-[#F5F8FF]">
+                                <td className="px-4 py-3 font-semibold text-[#1E293B]">{cls.day_of_week}</td>
+                                <td className="px-4 py-3 font-mono text-xs text-[#64748B] tabular-nums">
+                                  {cls.start_time}–{cls.end_time}
+                                </td>
+                                <td className="px-4 py-3 font-medium text-[#1E293B]">{cls.class_name}</td>
+                                <td className="px-4 py-3">
+                                  <span
+                                    className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-0.5 text-xs font-bold"
+                                    style={{
+                                      backgroundColor: vis.soft,
+                                      color: vis.text,
+                                      border: `1px solid ${vis.border}`,
+                                    }}
+                                  >
+                                    <span className="h-2 w-2 rounded-full" style={{backgroundColor: vis.color}} />
+                                    {subjectName(cls.subject_id)}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-3 text-[#1E293B]">{cls.teacher_name || '—'}</td>
+                                <td className="px-4 py-3">
+                                  {cls.recording_url ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setClassesTab('recordings');
+                                        setPlayerLaunch((p) => ({
+                                          url: cls.recording_url || '',
+                                          title: cls.class_name,
+                                          seq: p.seq + 1,
+                                        }));
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-lg bg-[#2563EB] px-2.5 py-1 text-xs font-bold text-[#FFFFFF] hover:bg-[#1D4ED8]"
+                                    >
+                                      <Play className="h-3 w-3" />
+                                      Watch Recording
+                                    </button>
+                                  ) : (
+                                    <span className="text-xs text-[#64748B]">—</span>
+                                  )}
+                                </td>
+                                <td className="px-4 py-3 text-right">
+                                  <div className="inline-flex items-center gap-2">
+                                    {cls.meeting_url && (
+                                      <a
+                                        href={cls.meeting_url}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="inline-flex items-center gap-1 rounded-lg border border-[#DBEAFE] bg-[#FFFFFF] px-2.5 py-1 text-xs font-semibold text-[#2563EB] hover:bg-[#EFF6FF]"
+                                      >
+                                        Open <ExternalLink className="h-3 w-3" />
+                                      </a>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setState((prev) => ({
+                                          ...prev,
+                                          classes: prev.classes.filter((c) => c.id !== cls.id),
+                                        }))
+                                      }
+                                      className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
+                                      aria-label={`Delete ${cls.class_name}`}
+                                    >
+                                      <Trash2 className="h-4 w-4" />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

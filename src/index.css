@@ -56,86 +56,86 @@
 }
 
 /* ================================================================
-   COHESIVE MODERN SAAS DARK THEME (html.theme-dark)
-   Primary Canvas: #111827 | Cards: #1F2937
+   PURE BLACK DARK THEME (html.theme-dark)
+   Primary Canvas: #000000 | Cards: #0B0B0E | Elevated: #121216
    ================================================================ */
 html.theme-dark,
 html.theme-dark body {
-  background-color: #111827;
-  color: #f3f4f6;
+  background-color: #000000;
+  color: #fafafa;
   color-scheme: dark;
 }
 
 html.theme-dark .app-shell-shadow {
-  box-shadow: 0 22px 60px -24px rgba(2, 6, 23, 0.75), 0 4px 18px -6px rgba(15, 23, 42, 0.55);
+  box-shadow: 0 22px 60px -24px rgba(0, 0, 0, 0.95), 0 4px 18px -6px rgba(0, 0, 0, 0.8);
 }
 
 html.theme-dark .card-shadow {
-  box-shadow: 0 6px 20px -10px rgba(2, 6, 23, 0.65);
+  box-shadow: 0 6px 20px -10px rgba(0, 0, 0, 0.9);
 }
 
-/* Background surfaces */
+/* Pure dark neutral background surfaces */
 html.theme-dark .bg-\[\#F5F8FF\],
 html.theme-dark .bg-\[\#F5F8FF\]\/45,
 html.theme-dark .bg-\[\#F5F8FF\]\/55,
 html.theme-dark .bg-\[\#F5F8FF\]\/60 {
-  background-color: #0b1220 !important;
+  background-color: #000000 !important;
 }
 
 html.theme-dark main.bg-\[\#FFFFFF\],
 html.theme-dark .bg-\[\#FFFFFF\] {
-  background-color: #131f35 !important;
+  background-color: #0b0b0e !important;
 }
 
 html.theme-dark .bg-\[\#FFFFFF\]\/70 {
-  background-color: rgba(19, 31, 53, 0.85) !important;
+  background-color: rgba(18, 18, 22, 0.92) !important;
 }
 
 html.theme-dark .rounded-\[28px\].bg-\[\#FFFFFF\] {
-  background-color: #0f172a !important;
+  background-color: #050507 !important;
 }
 
 html.theme-dark main.bg-\[\#FFFFFF\] {
-  background-color: #0f172a !important;
+  background-color: #050507 !important;
 }
 
 html.theme-dark .bg-\[\#EAF2FF\] {
-  background-color: #111c33 !important;
+  background-color: #0a0a0c !important;
 }
 
 html.theme-dark .bg-\[\#EFF6FF\],
 html.theme-dark .bg-\[\#EFF6FF\]\/60 {
-  background-color: #1b2c4a !important;
+  background-color: #141418 !important;
 }
 
 html.theme-dark .bg-\[\#DBEAFE\] {
-  background-color: #1e3a5f !important;
+  background-color: #1c1c22 !important;
 }
 
 html.theme-dark .hover\:bg-\[\#F5F8FF\]:hover,
 html.theme-dark .hover\:bg-\[\#EFF6FF\]:hover,
 html.theme-dark .hover\:bg-\[\#EFF6FF\]\/60:hover {
-  background-color: #1b2c4a !important;
+  background-color: #18181c !important;
 }
 
 html.theme-dark .hover\:bg-\[\#DBEAFE\]:hover {
-  background-color: #1e3254 !important;
+  background-color: #222228 !important;
 }
 
 html.theme-dark .hover\:bg-\[\#FFFFFF\]:hover {
-  background-color: #17253f !important;
+  background-color: #16161b !important;
 }
 
 /* Text colors */
 html.theme-dark .text-\[\#1E293B\] {
-  color: #f1f5f9 !important;
+  color: #fafafa !important;
 }
 
 html.theme-dark .text-\[\#64748B\],
 html.theme-dark .text-\[\#64748B\]\/70,
 html.theme-dark .text-\[\#64748B\]\/50,
 html.theme-dark .text-\[\#64748B\]\/45 {
-  color: #94a3b8 !important;
+  color: #a1a1aa !important;
 }
 
 html.theme-dark .text-\[\#2563EB\] {
@@ -155,45 +155,45 @@ html.theme-dark .bg-\[\#2563EB\] .text-\[\#FFFFFF\] {
 /* Borders & Dividers */
 html.theme-dark .border-\[\#DBEAFE\],
 html.theme-dark .border-\[\#EFF6FF\] {
-  border-color: #243754 !important;
+  border-color: #26262e !important;
 }
 
 html.theme-dark .divide-\[\#EFF6FF\] > :not(:first-child),
 html.theme-dark .divide-\[\#DBEAFE\] > :not(:first-child) {
-  border-color: #243754 !important;
+  border-color: #26262e !important;
 }
 
 /* Inputs, selects, textareas */
 html.theme-dark input:not([type="checkbox"]):not([type="radio"]),
 html.theme-dark select,
 html.theme-dark textarea {
-  background-color: #0f192d !important;
-  color: #f1f5f9 !important;
-  border-color: #243754 !important;
+  background-color: #101014 !important;
+  color: #fafafa !important;
+  border-color: #27272a !important;
 }
 
 html.theme-dark input::placeholder,
 html.theme-dark textarea::placeholder {
-  color: #64748b !important;
+  color: #71717a !important;
 }
 
-/* Scrollbar styling in dark mode */
+/* Scrollbar styling in pure dark mode */
 html.theme-dark ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 
 html.theme-dark ::-webkit-scrollbar-track {
-  background: #0f172a;
+  background: #000000;
 }
 
 html.theme-dark ::-webkit-scrollbar-thumb {
-  background: #243754;
+  background: #27272a;
   border-radius: 999px;
 }
 
 html.theme-dark ::-webkit-scrollbar-thumb:hover {
-  background: #3b82f6;
+  background: #3f3f46;
 }
 
 @media (prefers-reduced-motion: reduce) {

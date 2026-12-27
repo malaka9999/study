@@ -3,6 +3,7 @@ export type AppTheme = 'light' | 'dark';
 
 export type NavKey =
   | 'dashboard'
+  | 'daily_questions'
   | 'daily_practice'
   | 'calendar'
   | 'tasks'
@@ -22,6 +23,92 @@ export type CalendarSyncStatus = 'local' | 'synced' | 'pending' | 'error';
 export type CalendarViewMode = 'day' | 'week' | 'month';
 
 export const PAST_PAPER_YEARS: number[] = Array.from({length: 17}, (_, i) => 2010 + i);
+
+export const SUBJECT_PAPER_YEARS: Record<string, number[]> = {
+  'subj-pure-math': Array.from({length: 17}, (_, i) => 2010 + i),
+  'subj-applied-math': Array.from({length: 17}, (_, i) => 2010 + i),
+  'subj-physics': Array.from({length: 17}, (_, i) => 2010 + i),
+  'subj-ict': Array.from({length: 16}, (_, i) => 2011 + i),
+};
+
+export function getYearsForSubject(subjectId: string): number[] {
+  return SUBJECT_PAPER_YEARS[subjectId] ?? PAST_PAPER_YEARS;
+}
+
+export interface DailyQuestionBucketSpec {
+  subject_id: string;
+  question_type: QuestionType;
+  label: string;
+  per_year: number;
+  years: number[];
+  target: number;
+}
+
+export const DAILY_QUESTION_BANK: DailyQuestionBucketSpec[] = [
+  {
+    subject_id: 'subj-physics',
+    question_type: 'mcq',
+    label: 'MCQ',
+    per_year: 50,
+    years: SUBJECT_PAPER_YEARS['subj-physics'],
+    target: 50 * SUBJECT_PAPER_YEARS['subj-physics'].length,
+  },
+  {
+    subject_id: 'subj-physics',
+    question_type: 'structured',
+    label: 'Structured Questions',
+    per_year: 4,
+    years: SUBJECT_PAPER_YEARS['subj-physics'],
+    target: 4 * SUBJECT_PAPER_YEARS['subj-physics'].length,
+  },
+  {
+    subject_id: 'subj-ict',
+    question_type: 'mcq',
+    label: 'MCQ',
+    per_year: 50,
+    years: SUBJECT_PAPER_YEARS['subj-ict'],
+    target: 50 * SUBJECT_PAPER_YEARS['subj-ict'].length,
+  },
+  {
+    subject_id: 'subj-ict',
+    question_type: 'structured',
+    label: 'Structured Questions',
+    per_year: 4,
+    years: SUBJECT_PAPER_YEARS['subj-ict'],
+    target: 4 * SUBJECT_PAPER_YEARS['subj-ict'].length,
+  },
+  {
+    subject_id: 'subj-pure-math',
+    question_type: 'short',
+    label: 'Short Questions',
+    per_year: 10,
+    years: SUBJECT_PAPER_YEARS['subj-pure-math'],
+    target: 10 * SUBJECT_PAPER_YEARS['subj-pure-math'].length,
+  },
+  {
+    subject_id: 'subj-applied-math',
+    question_type: 'short',
+    label: 'Short Questions',
+    per_year: 10,
+    years: SUBJECT_PAPER_YEARS['subj-applied-math'],
+    target: 10 * SUBJECT_PAPER_YEARS['subj-applied-math'].length,
+  },
+];
+
+export const SYLLABUS_TOTAL_QUESTIONS = DAILY_QUESTION_BANK.reduce((acc, b) => acc + b.target, 0);
+
+export const HOME_WIDGET_CATALOG = [
+  {id: 'exam_countdown', title: 'A/L Exam Countdown', description: 'Live Days : Hours : Mins : Secs countdown to your A/L exam'},
+  {id: 'kpi_cards', title: 'Study KPI Cards', description: 'Questions completed, study hours, streak, and papers completed'},
+  {id: 'daily_goal_row', title: 'Daily Progress, Weekly Activity & Subjects', description: 'Daily goal ring, weekly bars, and subject performance'},
+  {id: 'monthly_time_row', title: 'Monthly Progress & Study Time', description: '30-day progress line and study time breakdown'},
+  {id: 'yearly_progress', title: 'Year-wise Past Papers (2010–2026)', description: 'Past-paper completion bar chart across years'},
+  {id: 'achievements', title: 'Achievements & Streaks', description: 'Unlocked badges, streak counter, and weekly target progress'},
+  {id: 'quick_actions_row', title: 'Quick Start, Tasks, Classes & Calendar', description: 'Subject focus timers, today checklist, classes, and Google sync'},
+] as const;
+
+export type HomeWidgetId = (typeof HOME_WIDGET_CATALOG)[number]['id'];
+export const DEFAULT_HOME_WIDGETS: HomeWidgetId[] = HOME_WIDGET_CATALOG.map((w) => w.id);
 
 export const DAYS_OF_WEEK = [
   'Monday',
@@ -73,6 +160,7 @@ export interface OnlineClass {
   start_time: string;
   end_time: string;
   meeting_url: string;
+  recording_url?: string;
   reminder_minutes: number;
   google_event_id?: string | null;
 }
@@ -214,6 +302,7 @@ export interface AppSettings {
   daily_dist_ict: number;
   weekly_question_goal: number;
   personal_best_daily: number;
+  home_widgets: string[];
 }
 
 export interface SyncQueueEntry {
@@ -236,6 +325,7 @@ export interface AppStoreState {
   practice_questions: PracticeQuestion[];
   daily_practice_items: DailyPracticeItem[];
   practice_history: PracticeHistoryEntry[];
+  syllabus_ticks: Record<string, string>;
   achievements: AchievementUnlock[];
   study_sessions: StudySession[];
   settings: AppSettings;

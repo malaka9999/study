@@ -29,6 +29,7 @@ from database.repositories import (
     CalendarEventRepository,
     ClassRepository,
     DailyPracticeRepository,
+    DailyQuestionBankRepository,
     PaperRepository,
     QuestionRepository,
     SettingsRepository,
@@ -50,7 +51,7 @@ from services.update_service import UpdateError, UpdateInfo, UpdateService
 from ui.calendar_view import CalendarView
 from ui.classes_view import ClassesView
 from ui.csv_view import CsvView
-from ui.daily_practice_view import DailyPracticeView
+from ui.daily_questions_view import DailyQuestionsView
 from ui.dashboard_view import DashboardView
 from ui.papers_view import PapersView
 from ui.settings_view import SettingsView
@@ -75,6 +76,7 @@ class MainWindow(QMainWindow):
         self.papers_repo = PaperRepository(db)
         self.questions_repo = QuestionRepository(db)
         self.daily_repo = DailyPracticeRepository(db)
+        self.daily_bank_repo = DailyQuestionBankRepository(db)
         self.analytics_repo = AnalyticsRepository(db)
         self.settings_repo = SettingsRepository(db)
 
@@ -110,13 +112,13 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
 
         frame_layout = QHBoxLayout(root)
-        frame_layout.setContentsMargins(16, 16, 16, 16)
+        frame_layout.setContentsMargins(6, 6, 6, 6)
 
         shell = QFrame()
         shell.setObjectName("appShell")
         outer = QHBoxLayout(shell)
-        outer.setContentsMargins(14, 14, 14, 14)
-        outer.setSpacing(12)
+        outer.setContentsMargins(10, 10, 10, 10)
+        outer.setSpacing(10)
         frame_layout.addWidget(shell)
 
         # Floating rounded #EAF2FF sidebar card matching Screenshot 2
@@ -144,7 +146,7 @@ class MainWindow(QMainWindow):
         # Exact 7 sidebar sections requested in Part 3
         nav_items = [
             ("dashboard", "nav_dashboard"),
-            ("daily_practice", "nav_daily_practice"),
+            ("daily_questions", "nav_daily_questions"),
             ("calendar", "nav_calendar"),
             ("tasks", "nav_tasks"),
             ("tracker", "nav_tracker"),
@@ -200,17 +202,10 @@ class MainWindow(QMainWindow):
         self.dashboard_view.open_calendar_requested.connect(lambda: self._switch_page("calendar"))
         self.dashboard_view.open_settings_requested.connect(lambda: self._switch_page("settings"))
         self.dashboard_view.open_papers_requested.connect(lambda: self._switch_page("papers"))
-        self.dashboard_view.open_daily_practice_requested.connect(lambda: self._switch_page("daily_practice"))
+        self.dashboard_view.open_daily_questions_requested.connect(lambda: self._switch_page("daily_questions"))
 
-        self.daily_practice_view = DailyPracticeView(
-            self.daily_repo,
-            self.questions_repo,
-            self.subjects_repo,
-            self.gamification,
-            self.pdf_service,
-            self.translator,
-        )
-        self.daily_practice_view.data_changed.connect(self.dashboard_view.refresh)
+        self.daily_questions_view = DailyQuestionsView(self.daily_bank_repo, self.translator)
+        self.daily_questions_view.data_changed.connect(self.dashboard_view.refresh)
 
         self.calendar_view = CalendarView(
             self.calendar_repo,
@@ -237,7 +232,6 @@ class MainWindow(QMainWindow):
             gamification=self.gamification,
         )
         self.papers_view.data_changed.connect(self.dashboard_view.refresh)
-        self.papers_view.data_changed.connect(self.daily_practice_view.refresh)
         self.csv_view = CsvView(self.csv_service, self.translator, self.settings_repo)
         self.settings_view = SettingsView(
             self.settings_repo,
@@ -254,7 +248,7 @@ class MainWindow(QMainWindow):
 
         self.views: dict[str, QWidget] = {
             "dashboard": self.dashboard_view,
-            "daily_practice": self.daily_practice_view,
+            "daily_questions": self.daily_questions_view,
             "calendar": self.calendar_view,
             "tasks": self.tasks_view,
             "tracker": self.tracker_view,
@@ -334,8 +328,12 @@ class MainWindow(QMainWindow):
         )
         self.calendar_view.grid_canvas.set_theme(normalized)
         self.dashboard_view.set_theme(normalized)
-        self.daily_practice_view.set_theme(normalized)
+        self.daily_questions_view.set_theme(normalized)
         self.papers_view.set_theme(normalized)
+        self.tasks_view.set_theme(normalized)
+        self.classes_view.set_theme(normalized)
+        self.tracker_view.set_theme(normalized)
+        self.settings_view.set_theme(normalized)
         self.timer_window.apply_theme(normalized)
 
     def _toggle_theme(self) -> None:
@@ -350,7 +348,7 @@ class MainWindow(QMainWindow):
         self.brand_label.setText(self.translator.t("app_title"))
         labels = {
             "dashboard": "nav_dashboard",
-            "daily_practice": "nav_daily_practice",
+            "daily_questions": "nav_daily_questions",
             "calendar": "nav_calendar",
             "tasks": "nav_tasks",
             "tracker": "nav_tracker",
@@ -364,7 +362,7 @@ class MainWindow(QMainWindow):
         self.timer_shortcut_btn.setText(self.translator.t("open_timer"))
         self._apply_theme(self.settings_repo.get("theme", DEFAULT_THEME))
         self.dashboard_view.refresh()
-        self.daily_practice_view.refresh()
+        self.daily_questions_view.refresh()
         self.papers_view.refresh()
         self.calendar_view.refresh()
         self.tracker_view.refresh()
@@ -414,6 +412,7 @@ class MainWindow(QMainWindow):
             )
             return
         self._allow_close = True
+        self.classes_view.shutdown()
         self.update_service.close()
         self.db.close()
         if self.tray.isVisible():
@@ -423,6 +422,7 @@ class MainWindow(QMainWindow):
     def _force_quit(self) -> None:
         self.timer_window.persist_if_active()
         self._allow_close = True
+        self.classes_view.shutdown()
         self.update_service.close()
         self.db.close()
         QApplication.quit()
@@ -435,6 +435,7 @@ class MainWindow(QMainWindow):
             self.hide()
             self._show_notification(APP_NAME, "Running in background for local study reminders.")
             return
+        self.classes_view.shutdown()
         self.update_service.close()
         self.db.close()
         event.accept()

@@ -1,24 +1,36 @@
-"""Modern SaaS Analytics Dashboard with 6 KPI cards, 6 real-data QPainter charts, and Gamification."""
+"""Modern SaaS Analytics Dashboard with A/L Exam Countdown, Customizable Home Widgets, 6 KPI cards, and 6 QPainter charts."""
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCalendarWidget,
     QCheckBox,
+    QDialog,
+    QDialogButtonBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
-from config import DAYS_OF_WEEK, get_subject_visual
+from config import (
+    DAYS_OF_WEEK,
+    DEFAULT_EXAM_DATE,
+    DEFAULT_HOME_WIDGETS,
+    HOME_WIDGET_CATALOG,
+    get_palette,
+    get_subject_visual,
+)
 from database.repositories import (
     AnalyticsRepository,
     CalendarEventRepository,
@@ -44,12 +56,115 @@ from ui.charts import (
 )
 
 
+def parse_home_widget_ids(raw: str | None) -> list[str]:
+    """Parse persisted widget order safely, keeping only known IDs."""
+    valid = {w["id"] for w in HOME_WIDGET_CATALOG}
+    if not raw:
+        return list(DEFAULT_HOME_WIDGETS)
+    try:
+        loaded = json.loads(raw)
+        if isinstance(loaded, list):
+            seen: set[str] = set()
+            result: list[str] = []
+            for item in loaded:
+                wid = str(item)
+                if wid in valid and wid not in seen:
+                    seen.add(wid)
+                    result.append(wid)
+            return result
+    except Exception:
+        pass
+    return list(DEFAULT_HOME_WIDGETS)
+
+
+class HomeWidgetDialog(QDialog):
+    """Modal allowing users to add, hide, or reorder Dashboard widgets on their Home window."""
+
+    def __init__(self, active_ids: list[str], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Add & Customize Home Widgets")
+        self.setMinimumSize(480, 420)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        hint = QLabel(
+            "Check the widgets you want on your Home screen and use Move Up / Move Down to arrange them."
+        )
+        hint.setWordWrap(True)
+        hint.setObjectName("mutedText")
+        layout.addWidget(hint)
+
+        self.list_widget = QListWidget()
+        by_id = {w["id"]: w for w in HOME_WIDGET_CATALOG}
+        ordered_all = list(active_ids) + [w["id"] for w in HOME_WIDGET_CATALOG if w["id"] not in active_ids]
+        active_set = set(active_ids)
+        for wid in ordered_all:
+            meta = by_id.get(wid)
+            if not meta:
+                continue
+            item = QListWidgetItem(f"{meta['title']}  —  {meta['desc']}")
+            item.setData(Qt.ItemDataRole.UserRole, wid)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
+            item.setCheckState(Qt.CheckState.Checked if wid in active_set else Qt.CheckState.Unchecked)
+            self.list_widget.addItem(item)
+        layout.addWidget(self.list_widget, 1)
+
+        ctrl_row = QHBoxLayout()
+        up_btn = QPushButton("Move Up")
+        up_btn.setObjectName("secondaryButton")
+        up_btn.clicked.connect(lambda: self._move(-1))
+        down_btn = QPushButton("Move Down")
+        down_btn.setObjectName("secondaryButton")
+        down_btn.clicked.connect(lambda: self._move(1))
+        reset_btn = QPushButton("Reset Default")
+        reset_btn.setObjectName("secondaryButton")
+        reset_btn.clicked.connect(self._reset_default)
+        ctrl_row.addWidget(up_btn)
+        ctrl_row.addWidget(down_btn)
+        ctrl_row.addStretch(1)
+        ctrl_row.addWidget(reset_btn)
+        layout.addLayout(ctrl_row)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _move(self, delta: int) -> None:
+        row = self.list_widget.currentRow()
+        if row < 0:
+            return
+        new_row = row + delta
+        if not (0 <= new_row < self.list_widget.count()):
+            return
+        item = self.list_widget.takeItem(row)
+        self.list_widget.insertItem(new_row, item)
+        self.list_widget.setCurrentRow(new_row)
+
+    def _reset_default(self) -> None:
+        self.list_widget.clear()
+        for meta in HOME_WIDGET_CATALOG:
+            item = QListWidgetItem(f"{meta['title']}  —  {meta['desc']}")
+            item.setData(Qt.ItemDataRole.UserRole, meta["id"])
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
+            item.setCheckState(Qt.CheckState.Checked)
+            self.list_widget.addItem(item)
+
+    def selected_widget_ids(self) -> list[str]:
+        selected: list[str] = []
+        for i in range(self.list_widget.count()):
+            item = self.list_widget.item(i)
+            if item.checkState() == Qt.CheckState.Checked:
+                selected.append(str(item.data(Qt.ItemDataRole.UserRole)))
+        return selected
+
+
 class DashboardView(QWidget):
     open_timer_requested = Signal(str, bool)  # subject_id, auto_start
     open_calendar_requested = Signal()
     open_settings_requested = Signal()
     open_papers_requested = Signal()
-    open_daily_practice_requested = Signal()
+    open_daily_questions_requested = Signal()
 
     def __init__(
         self,
@@ -88,6 +203,9 @@ class DashboardView(QWidget):
         self._time_mode = "daily"  # daily | weekly | monthly
         self._last_metrics: dict = {}
         self._stat_cards: dict[str, tuple[QLabel, QLabel, QLabel]] = {}
+        self._widget_frames: dict[str, QWidget] = {}
+        self._countdown_units: dict[str, QLabel] = {}
+        self._exam_date_str = DEFAULT_EXAM_DATE
         self._build_ui()
 
         self._clock_timer = QTimer(self)
@@ -116,12 +234,13 @@ class DashboardView(QWidget):
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
         container = QWidget()
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(24, 20, 24, 24)
-        layout.setSpacing(16)
+        layout.setContentsMargins(20, 16, 20, 20)
+        layout.setSpacing(14)
 
-        # === TOP HEADER: Welcome + Date + Live Clock + Quick Actions ===
+        # === TOP HEADER: Welcome + Date + Live Clock + Customize Home + Quick Actions ===
         header = QHBoxLayout()
         title_col = QVBoxLayout()
         title_col.setSpacing(4)
@@ -148,30 +267,78 @@ class DashboardView(QWidget):
         header.addWidget(self.clock_lbl)
         header.addSpacing(8)
 
-        daily_btn = QPushButton("Daily Practice")
-        daily_btn.setObjectName("secondaryButton")
-        daily_btn.clicked.connect(self.open_daily_practice_requested.emit)
+        self.customize_btn = QPushButton(self.translator.t("add_widgets"))
+        self.customize_btn.setObjectName("secondaryButton")
+        self.customize_btn.clicked.connect(self._open_customize_widgets)
         papers_btn = QPushButton("Papers Library")
         papers_btn.setObjectName("secondaryButton")
         papers_btn.clicked.connect(self.open_papers_requested.emit)
         self.timer_btn = QPushButton(self.translator.t("open_timer"))
         self.timer_btn.setObjectName("primaryButton")
         self.timer_btn.clicked.connect(lambda: self.open_timer_requested.emit("", False))
-        header.addWidget(daily_btn)
+        header.addWidget(self.customize_btn)
         header.addWidget(papers_btn)
         header.addWidget(self.timer_btn)
         layout.addLayout(header)
 
-        # === 6 KPI STAT CARDS (3x2 grid) ===
-        kpi_grid = QGridLayout()
+        # === HOST LAYOUT FOR USER-CUSTOMIZABLE HOME WIDGETS ===
+        self._widgets_host = QVBoxLayout()
+        self._widgets_host.setSpacing(14)
+        layout.addLayout(self._widgets_host)
+        layout.addStretch(1)
+
+        # 1. WIDGET: Live A/L Exam Countdown
+        countdown_card = QFrame()
+        countdown_card.setObjectName("card")
+        cd_l = QHBoxLayout(countdown_card)
+        cd_l.setContentsMargins(20, 16, 20, 16)
+        cd_l.setSpacing(16)
+        cd_info = QVBoxLayout()
+        cd_info.setSpacing(4)
+        self.cd_title_lbl = QLabel(self.translator.t("exam_countdown"))
+        self.cd_title_lbl.setObjectName("sectionTitle")
+        self.cd_target_lbl = QLabel("Target Date: —")
+        self.cd_target_lbl.setObjectName("mutedText")
+        cd_info.addWidget(self.cd_title_lbl)
+        cd_info.addWidget(self.cd_target_lbl)
+        cd_l.addLayout(cd_info, 1)
+
+        for key, label in (("days", "DAYS"), ("hours", "HOURS"), ("mins", "MINS"), ("secs", "SECS")):
+            box = QFrame()
+            box.setObjectName("subtlePanel")
+            box.setMinimumWidth(86)
+            bl = QVBoxLayout(box)
+            bl.setContentsMargins(12, 8, 12, 8)
+            bl.setSpacing(1)
+            val_lbl = QLabel("00")
+            val_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            val_lbl.setObjectName("metricValue")
+            cap_lbl = QLabel(label)
+            cap_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            cap_lbl.setObjectName("mutedText")
+            bl.addWidget(val_lbl)
+            bl.addWidget(cap_lbl)
+            cd_l.addWidget(box)
+            self._countdown_units[key] = val_lbl
+
+        cd_edit_btn = QPushButton("Set Exam Date")
+        cd_edit_btn.setObjectName("presetButton")
+        cd_edit_btn.clicked.connect(self.open_settings_requested.emit)
+        cd_l.addWidget(cd_edit_btn)
+        self._widget_frames["exam_countdown"] = countdown_card
+
+        # 2. WIDGET: 6 KPI Stat Cards + Inline Question & Syllabus Analysis
+        kpi_wrap = QWidget()
+        kpi_grid = QGridLayout(kpi_wrap)
+        kpi_grid.setContentsMargins(0, 0, 0, 0)
         kpi_grid.setSpacing(12)
         stat_defs = [
-            ("total_q", "Total Questions", "#2563EB", "Past-paper slots tracked"),
+            ("total_q", "Total Questions", "#2563EB", "Physics 918 · ICT 864 · Pure 170 · Applied 170"),
             ("completed_q", "Questions Completed", "#22C55E", "All-time progress"),
-            ("today_prog", "Today's Progress", "#8B5CF6", "Daily practice checklist"),
-            ("streak", "Current Study Streak", "#F59E0B", "Consecutive practice days"),
+            ("today_prog", "Practiced Today", "#8B5CF6", "Completed vs daily target"),
+            ("streak", "Current Study Streak", "#F59E0B", "Consecutive study days"),
             ("study_hours", "Total Study Hours", "#14B8A6", "Completed focus sessions"),
-            ("papers_done", "Papers Completed", "#172554", "Full & teacher papers"),
+            ("papers_done", "Papers Completed", "#2563EB", "Full & teacher papers"),
         ]
         for idx, (key, title, accent, desc) in enumerate(stat_defs):
             card = QFrame()
@@ -194,26 +361,54 @@ class DashboardView(QWidget):
             cl.addLayout(top)
             cl.addWidget(v_lbl)
             cl.addWidget(d_lbl)
-            kpi_grid.addWidget(card, idx // 3, idx % 3)
+            grid_row = 0 if idx < 3 else 2
+            kpi_grid.addWidget(card, grid_row, idx % 3)
             self._stat_cards[key] = (v_lbl, d_lbl, dot)
-        layout.addLayout(kpi_grid)
 
-        # === ROW 2: Daily Goal Progress Ring + Weekly Activity + Subject Donut ===
-        row2 = QHBoxLayout()
+        # Inline Question & Syllabus Analysis Panel directly under the top 3 Question KPI cards
+        qa_card = QFrame()
+        qa_card.setObjectName("card")
+        qa_l = QVBoxLayout(qa_card)
+        qa_l.setContentsMargins(16, 14, 16, 14)
+        qa_l.setSpacing(10)
+        qa_hdr = QHBoxLayout()
+        qa_hdr.setSpacing(10)
+        qa_title = QLabel("Question & Syllabus Analysis")
+        qa_title.setObjectName("sectionTitle")
+        self.qa_summary_lbl = QLabel("0 / 2,122 completed · 2,122 remaining")
+        self.qa_summary_lbl.setObjectName("mutedText")
+        qa_btn = QPushButton("Daily Questions")
+        qa_btn.setObjectName("presetButton")
+        qa_btn.clicked.connect(self.open_daily_questions_requested.emit)
+        qa_hdr.addWidget(qa_title)
+        qa_hdr.addWidget(self.qa_summary_lbl, 1)
+        qa_hdr.addWidget(qa_btn)
+        qa_l.addLayout(qa_hdr)
+
+        self.qa_subjects_grid = QGridLayout()
+        self.qa_subjects_grid.setSpacing(10)
+        qa_l.addLayout(self.qa_subjects_grid)
+        kpi_grid.addWidget(qa_card, 1, 0, 1, 3)
+
+        self._widget_frames["kpi_cards"] = kpi_wrap
+
+        # 3. WIDGET: Progress Ring + Weekly Activity + Subject Donut
+        row2_wrap = QWidget()
+        row2 = QHBoxLayout(row2_wrap)
+        row2.setContentsMargins(0, 0, 0, 0)
         row2.setSpacing(14)
 
-        # Daily Goal Ring Card
         ring_card = QFrame()
         ring_card.setObjectName("card")
         rl = QVBoxLayout(ring_card)
         rl.setContentsMargins(18, 16, 18, 16)
         rl.setSpacing(8)
         r_hdr = QHBoxLayout()
-        r_title = QLabel("Daily Goal Progress")
+        r_title = QLabel("Daily Question Goal")
         r_title.setObjectName("sectionTitle")
-        r_btn = QPushButton("Open Checklist")
+        r_btn = QPushButton("Daily Questions")
         r_btn.setObjectName("presetButton")
-        r_btn.clicked.connect(self.open_daily_practice_requested.emit)
+        r_btn.clicked.connect(self.open_daily_questions_requested.emit)
         r_hdr.addWidget(r_title)
         r_hdr.addStretch(1)
         r_hdr.addWidget(r_btn)
@@ -227,7 +422,6 @@ class DashboardView(QWidget):
         rl.addWidget(self.daily_ring_meta)
         row2.addWidget(ring_card, 3)
 
-        # A. Weekly Study Activity Bar Chart
         wk_card = QFrame()
         wk_card.setObjectName("card")
         wl = QVBoxLayout(wk_card)
@@ -240,7 +434,6 @@ class DashboardView(QWidget):
         wl.addWidget(self.chart_weekly, 1)
         row2.addWidget(wk_card, 4)
 
-        # C. Subject-wise Performance Donut Chart
         dn_card = QFrame()
         dn_card.setObjectName("card")
         dl = QVBoxLayout(dn_card)
@@ -252,11 +445,12 @@ class DashboardView(QWidget):
         self.chart_donut = DonutChartWidget()
         dl.addWidget(self.chart_donut, 1)
         row2.addWidget(dn_card, 4)
+        self._widget_frames["charts_overview"] = row2_wrap
 
-        layout.addLayout(row2)
-
-        # === ROW 3: Monthly Progress Line + Study Time Analytics (Daily/Weekly/Monthly) ===
-        row3 = QHBoxLayout()
+        # 4. WIDGET: Monthly Progress Line + Study Time Analytics
+        row3_wrap = QWidget()
+        row3 = QHBoxLayout(row3_wrap)
+        row3.setContentsMargins(0, 0, 0, 0)
         row3.setSpacing(14)
 
         mo_card = QFrame()
@@ -293,10 +487,9 @@ class DashboardView(QWidget):
         self.chart_study_time = BarChartWidget(unit="h", default_color="#14B8A6")
         tl.addWidget(self.chart_study_time, 1)
         row3.addWidget(tm_card, 1)
+        self._widget_frames["monthly_and_time"] = row3_wrap
 
-        layout.addLayout(row3)
-
-        # === ROW 4: Year-wise Past Paper Progress (2010–2026) ===
+        # 5. WIDGET: Year-wise Past Paper Progress (2010–2026)
         yr_card = QFrame()
         yr_card.setObjectName("card")
         yl = QVBoxLayout(yr_card)
@@ -307,9 +500,9 @@ class DashboardView(QWidget):
         yl.addWidget(y_title)
         self.chart_yearly = BarChartWidget(unit="questions", default_color="#F59E0B")
         yl.addWidget(self.chart_yearly)
-        layout.addWidget(yr_card)
+        self._widget_frames["yearly_progress"] = yr_card
 
-        # === ROW 5: Gamification & Achievements Panel ===
+        # 6. WIDGET: Gamification & Achievements Panel
         gam_card = QFrame()
         gam_card.setObjectName("card")
         gl = QVBoxLayout(gam_card)
@@ -337,10 +530,12 @@ class DashboardView(QWidget):
         self.badges_grid = QGridLayout()
         self.badges_grid.setSpacing(10)
         gl.addLayout(self.badges_grid)
-        layout.addWidget(gam_card)
+        self._widget_frames["achievements"] = gam_card
 
-        # === ROW 6: Preserved Productivity Section (Classes, Tasks, Quick Start, Mini Calendar, Google Sync) ===
-        columns = QHBoxLayout()
+        # 7. WIDGET: Productivity Section (Classes, Tasks, Quick Start, Mini Calendar, Google Sync)
+        cols_wrap = QWidget()
+        columns = QHBoxLayout(cols_wrap)
+        columns.setContentsMargins(0, 0, 0, 0)
         columns.setSpacing(14)
 
         col1_card = QFrame()
@@ -440,10 +635,34 @@ class DashboardView(QWidget):
         c3.addLayout(self.reminders_list)
         c3.addStretch(1)
         columns.addWidget(col3_card, 3)
+        self._widget_frames["productivity"] = cols_wrap
 
-        layout.addLayout(columns)
+        self._apply_widget_layout()
+
         scroll.setWidget(container)
         outer.addWidget(scroll)
+
+    def _active_widget_ids(self) -> list[str]:
+        return parse_home_widget_ids(self.settings_repo.get("home_widgets", ""))
+
+    def _apply_widget_layout(self) -> None:
+        while self._widgets_host.count():
+            self._widgets_host.takeAt(0)
+        active = self._active_widget_ids()
+        active_set = set(active)
+        for wid, frame in self._widget_frames.items():
+            frame.setVisible(wid in active_set)
+        for wid in active:
+            frame = self._widget_frames.get(wid)
+            if frame is not None:
+                self._widgets_host.addWidget(frame)
+
+    def _open_customize_widgets(self) -> None:
+        dlg = HomeWidgetDialog(self._active_widget_ids(), parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            selected = dlg.selected_widget_ids()
+            self.settings_repo.set("home_widgets", json.dumps(selected))
+            self._apply_widget_layout()
 
     def _set_time_mode(self, mode: str) -> None:
         self._time_mode = mode
@@ -472,6 +691,19 @@ class DashboardView(QWidget):
         now = datetime.now()
         self.date_lbl.setText(now.strftime("%A, %d %B %Y"))
         self.clock_lbl.setText(now.strftime("%H:%M:%S"))
+        try:
+            exam_dt = datetime.fromisoformat(f"{self._exam_date_str}T08:30:00")
+            diff_sec = max(0, int((exam_dt - now).total_seconds()))
+            days, rem = divmod(diff_sec, 86400)
+            hours, rem = divmod(rem, 3600)
+            mins, secs = divmod(rem, 60)
+            self._countdown_units["days"].setText(str(days))
+            self._countdown_units["hours"].setText(f"{hours:02d}")
+            self._countdown_units["mins"].setText(f"{mins:02d}")
+            self._countdown_units["secs"].setText(f"{secs:02d}")
+        except ValueError:
+            for lbl in self._countdown_units.values():
+                lbl.setText("--")
 
     def _clear_layout(self, target) -> None:
         while target.count():
@@ -481,20 +713,28 @@ class DashboardView(QWidget):
                 widget.deleteLater()
 
     def refresh(self) -> None:
+        self._apply_widget_layout()
         self.welcome_lbl.setText(self.translator.t("welcome_title"))
         self.status_badge.setText(self.translator.t("welcome_status"))
+        self.customize_btn.setText(self.translator.t("add_widgets"))
+        self.cd_title_lbl.setText(self.translator.t("exam_countdown"))
         self.timer_btn.setText(self.translator.t("open_timer"))
         self.col1_title.setText(self.translator.t("today_classes"))
         self.quick_title.setText(self.translator.t("quick_study"))
         self.cal_title.setText(self.translator.t("my_calendar"))
         self.updates_title.setText(self.translator.t("upcoming_reminders"))
 
-        exam_str = self.settings_repo.get("exam_date", "2027-08-02")
+        exam_str = self.settings_repo.get("exam_date", DEFAULT_EXAM_DATE)
+        self._exam_date_str = exam_str
         try:
-            days_left = max(0, (date.fromisoformat(exam_str) - date.today()).days)
+            exam_d = date.fromisoformat(exam_str)
+            days_left = max(0, (exam_d - date.today()).days)
             self.countdown_lbl.setText(f"{days_left} {self.translator.t('days_remaining')}")
+            self.cd_target_lbl.setText(f"Target Examination Date: {exam_d.strftime('%A, %d %B %Y')}")
         except ValueError:
             self.countdown_lbl.setText("Set exam date")
+            self.cd_target_lbl.setText("Set your A/L exam date in Settings")
+        self._update_clock()
 
         # Real SQLite metrics + Gamification
         metrics = self.analytics_repo.get_dashboard_metrics()
@@ -507,16 +747,73 @@ class DashboardView(QWidget):
         t_target = int(metrics["today_target"])
         t_rem = max(0, t_target - t_done)
 
-        self._stat_cards["total_q"][0].setText(str(total_q))
-        self._stat_cards["completed_q"][0].setText(str(done_q))
+        self._stat_cards["total_q"][0].setText(f"{total_q:,}")
+        self._stat_cards["completed_q"][0].setText(f"{done_q:,}")
         pct_all = int(round((done_q * 100.0) / max(1, total_q))) if total_q else 0
-        self._stat_cards["completed_q"][1].setText(f"{pct_all}% of tracked questions")
+        rem_all = max(0, total_q - done_q)
+        self._stat_cards["completed_q"][1].setText(f"{pct_all}% complete · {rem_all:,} remaining")
         self._stat_cards["today_prog"][0].setText(f"{t_done}/{t_target}")
         self._stat_cards["today_prog"][1].setText(f"{t_rem} remaining today")
         self._stat_cards["streak"][0].setText(f"{gam['current_streak']} d")
         self._stat_cards["streak"][1].setText(f"Best streak: {gam['best_streak']} days")
         self._stat_cards["study_hours"][0].setText(f"{metrics['total_study_hours']:.1f} h")
         self._stat_cards["papers_done"][0].setText(f"{metrics['papers_completed']}/{metrics['papers_total']}")
+
+        # Inline Question & Syllabus Analysis breakdown (4 subjects)
+        qa = metrics.get("question_analysis", {})
+        self.qa_summary_lbl.setText(
+            f"{qa.get('completed', done_q):,} / {qa.get('total_questions', total_q):,} done · "
+            f"{qa.get('remaining', rem_all):,} remaining ({qa.get('pct', pct_all)}%)"
+        )
+        self._clear_layout(self.qa_subjects_grid)
+        pal_qa = get_palette(self._theme)
+        for s_idx, subj in enumerate(qa.get("by_subject", [])):
+            vis = get_subject_visual(subj["id"], subj.get("name", ""), self._theme)
+            scard = QFrame()
+            scard.setObjectName("subtlePanel")
+            sl = QVBoxLayout(scard)
+            sl.setContentsMargins(12, 10, 12, 10)
+            sl.setSpacing(6)
+
+            s_top = QHBoxLayout()
+            s_top.setSpacing(6)
+            dot_lbl = QLabel("■")
+            dot_lbl.setStyleSheet(f"color: {vis['color']}; font-size: 11px;")
+            name_lbl = QLabel(f"<b>{vis['short']}</b>")
+            name_lbl.setTextFormat(Qt.TextFormat.RichText)
+            pct_lbl = QLabel(f"{subj['pct']}%")
+            pct_lbl.setStyleSheet(f"color: {vis['text']}; font-weight: 800; font-size: 12px;")
+            s_top.addWidget(dot_lbl)
+            s_top.addWidget(name_lbl, 1)
+            s_top.addWidget(pct_lbl)
+            sl.addLayout(s_top)
+
+            cnt_row = QHBoxLayout()
+            cnt_lbl = QLabel(f"<b>{subj['completed']}</b> / {subj['target']}")
+            cnt_lbl.setTextFormat(Qt.TextFormat.RichText)
+            rem_lbl = QLabel(f"{subj['remaining']} left")
+            rem_lbl.setObjectName("mutedText")
+            cnt_row.addWidget(cnt_lbl)
+            cnt_row.addStretch(1)
+            cnt_row.addWidget(rem_lbl)
+            sl.addLayout(cnt_row)
+
+            pbar = AnimatedProgressBar(height=7)
+            pbar.set_theme(self._theme)
+            pbar.set_progress(int(subj["completed"]), max(1, int(subj["target"])), vis["color"])
+            sl.addWidget(pbar)
+
+            for b in subj.get("buckets", []):
+                b_lbl = QLabel(f"{b['label']}: {b['completed']}/{b['target']} · {b['remaining']} left")
+                b_lbl.setStyleSheet(f"color: {pal_qa['text_muted']}; font-size: 11px;")
+                sl.addWidget(b_lbl)
+
+            if int(subj.get("today_count", 0)) > 0:
+                td_lbl = QLabel(f"Today: +{subj['today_count']}")
+                td_lbl.setStyleSheet(f"color: {vis['text']}; font-size: 11px; font-weight: 700;")
+                sl.addWidget(td_lbl)
+
+            self.qa_subjects_grid.addWidget(scard, 0, s_idx)
 
         # Daily Goal Circular Ring
         self.daily_ring.set_progress(t_done, max(1, t_target), "#2563EB", f"{t_done} / {t_target}")
@@ -590,6 +887,7 @@ class DashboardView(QWidget):
         self.weekly_goal_lbl.setText(f"Weekly Goal: {gam['weekly_completed']} / {gam['weekly_goal']} questions")
         self.weekly_goal_bar.set_progress(gam["weekly_completed"], gam["weekly_goal"], "#22C55E")
 
+        pal = get_palette(self._theme)
         self._clear_layout(self.badges_grid)
         for idx, b in enumerate(gam["badges"]):
             card = QFrame()
@@ -601,10 +899,10 @@ class DashboardView(QWidget):
             top = QHBoxLayout()
             st_lbl = QLabel(status)
             st_lbl.setStyleSheet(
-                f"color: {'#22C55E' if b['unlocked'] else '#64748B'}; font-size: 10px; font-weight: 800;"
+                f"color: {'#22C55E' if b['unlocked'] else pal['text_muted']}; font-size: 10px; font-weight: 800;"
             )
             dot = QLabel("★" if b["unlocked"] else "○")
-            dot.setStyleSheet(f"color: {b['color'] if b['unlocked'] else '#94A3B8'}; font-size: 13px;")
+            dot.setStyleSheet(f"color: {b['color'] if b['unlocked'] else pal['text_muted']}; font-size: 13px;")
             top.addWidget(dot)
             top.addStretch(1)
             top.addWidget(st_lbl)

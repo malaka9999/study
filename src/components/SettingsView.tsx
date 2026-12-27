@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {createInitialState, makeId, todayIso} from '../storage';
 import {REMINDER_OPTIONS, type AppStoreState, type AppTheme, type Language} from '../types';
+import {getSubjectVisual} from '../utils/gamification';
 import {ConfirmModal} from './ConfirmModal';
 import {GoogleSignInButton} from './GoogleSignInButton';
 
@@ -106,6 +107,10 @@ export function SettingsView({
         practice_history: Array.isArray(parsed.practice_history)
           ? parsed.practice_history
           : base.practice_history,
+        syllabus_ticks:
+          parsed.syllabus_ticks && typeof parsed.syllabus_ticks === 'object' && !Array.isArray(parsed.syllabus_ticks)
+            ? parsed.syllabus_ticks
+            : base.syllabus_ticks,
         achievements: Array.isArray(parsed.achievements) ? parsed.achievements : base.achievements,
         study_sessions: Array.isArray(parsed.study_sessions) ? parsed.study_sessions : base.study_sessions,
         settings: parsed.settings ? {...base.settings, ...parsed.settings} : base.settings,
@@ -429,29 +434,36 @@ export function SettingsView({
         <section className="space-y-4 rounded-2xl border border-[#DBEAFE] bg-[#FFFFFF] p-6 card-shadow">
           <h2 className="text-sm font-bold text-[#1E293B]">Subject Management</h2>
           <ul className="divide-y divide-[#EFF6FF] rounded-xl border border-[#DBEAFE]">
-            {state.subjects.map((subj) => (
-              <li key={subj.id} className="flex items-center justify-between px-3.5 py-2.5 text-sm">
-                <div>
-                  <span className="font-semibold text-[#1E293B]">{subj.name}</span>
-                  {subj.parent_group && (
-                    <span className="ml-2 text-xs text-[#64748B]">· {subj.parent_group}</span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateState((prev) => ({
-                      ...prev,
-                      subjects: prev.subjects.filter((s) => s.id !== subj.id),
-                    }))
-                  }
-                  className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
-                  aria-label={`Remove ${subj.name}`}
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              </li>
-            ))}
+            {state.subjects.map((subj) => {
+              const vis = getSubjectVisual(subj.id, subj.name, state.settings.theme === 'dark');
+              return (
+                <li key={subj.id} className="flex items-center justify-between px-3.5 py-2.5 text-sm">
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className="h-3.5 w-3.5 shrink-0 rounded-full border border-white/20"
+                      style={{backgroundColor: vis.color}}
+                    />
+                    <span className="font-semibold text-[#1E293B]">{subj.name}</span>
+                    {subj.parent_group && (
+                      <span className="text-xs text-[#64748B]">· {subj.parent_group}</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateState((prev) => ({
+                        ...prev,
+                        subjects: prev.subjects.filter((s) => s.id !== subj.id),
+                      }))
+                    }
+                    className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
+                    aria-label={`Remove ${subj.name}`}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </li>
+              );
+            })}
           </ul>
           <form onSubmit={handleAddSubject} className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <input

@@ -71,7 +71,7 @@ def main() -> int:
     window = MainWindow(db)
     if ICON_PATH.exists():
         window.setWindowIcon(QIcon(str(ICON_PATH)))
-    window.show()
+    window.showMaximized()
 
     return app.exec()
 

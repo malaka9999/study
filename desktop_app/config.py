@@ -78,48 +78,60 @@ SUBJECT_VISUALS: dict[str, dict[str, str]] = {
     "subj-pure-math": {
         "name": "Pure Mathematics",
         "short": "Pure Maths",
-        "color": "#2563EB",      # Royal Blue
+        "color": "#2563EB",      # Royal Blue (Analysis & Calculus)
         "soft_light": "#EFF6FF",
-        "soft_dark": "#172554",
+        "soft_dark": "#0A1733",
         "text_light": "#1D4ED8",
         "text_dark": "#60A5FA",
         "border_light": "#BFDBFE",
-        "border_dark": "#1E40AF",
+        "border_dark": "#1D4ED8",
     },
     "subj-applied-math": {
         "name": "Applied Mathematics",
         "short": "Applied Maths",
-        "color": "#8B5CF6",      # Purple
+        "color": "#8B5CF6",      # Violet Purple (Mechanics & Dynamics)
         "soft_light": "#F5F3FF",
-        "soft_dark": "#2E1A47",
+        "soft_dark": "#190F2E",
         "text_light": "#7C3AED",
         "text_dark": "#A78BFA",
         "border_light": "#DDD6FE",
-        "border_dark": "#5B21B6",
+        "border_dark": "#6D28D9",
     },
     "subj-physics": {
         "name": "Physics",
         "short": "Physics",
-        "color": "#14B8A6",      # Teal
+        "color": "#14B8A6",      # Teal Cyan (Waves, Fields & Energy)
         "soft_light": "#F0FDFA",
-        "soft_dark": "#0F3333",
+        "soft_dark": "#082422",
         "text_light": "#0F766E",
         "text_dark": "#2DD4BF",
         "border_light": "#99F6E4",
-        "border_dark": "#115E59",
+        "border_dark": "#0F766E",
     },
     "subj-ict": {
         "name": "ICT",
         "short": "ICT",
-        "color": "#F59E0B",      # Orange
+        "color": "#F59E0B",      # Amber Orange (Logic Gates & Code)
         "soft_light": "#FFFBEB",
-        "soft_dark": "#3B280D",
+        "soft_dark": "#261A05",
         "text_light": "#B45309",
         "text_dark": "#FBBF24",
         "border_light": "#FDE68A",
-        "border_dark": "#92400E",
+        "border_dark": "#B45309",
     },
 }
+
+HOME_WIDGET_CATALOG: list[dict[str, str]] = [
+    {"id": "exam_countdown", "title": "A/L Exam Countdown", "desc": "Live Days, Hours, Minutes & Seconds until your exam"},
+    {"id": "kpi_cards", "title": "Key Study Metrics", "desc": "Questions, study streak, total hours & papers summary"},
+    {"id": "charts_overview", "title": "Goal Ring, Weekly Activity & Subject Donut", "desc": "Target ring + weekly activity & subject breakdown"},
+    {"id": "monthly_and_time", "title": "Monthly Progress & Study Time Analytics", "desc": "30-day progress line & study hours chart"},
+    {"id": "yearly_progress", "title": "Year-wise Past Paper Progress (2010–2026)", "desc": "Question completion progress across past years"},
+    {"id": "achievements", "title": "Achievements & Streaks", "desc": "Weekly goal bar & milestone badges"},
+    {"id": "productivity", "title": "Classes, Quick Study, Calendar & Sync", "desc": "Upcoming classes, tasks, quick focus start & reminders"},
+]
+
+DEFAULT_HOME_WIDGETS: list[str] = [w["id"] for w in HOME_WIDGET_CATALOG]
 
 DEFAULT_SUBJECTS = [
     {"id": "subj-pure-math", "name": "Pure Mathematics", "parent_group": "Combined Mathematics", "color_hex": "#2563EB", "sort_order": 1},
@@ -157,6 +169,77 @@ def get_slot_count(subject_id: str, question_type: str) -> int:
         return 4
     return 10
 
+
+SUBJECT_PAPER_YEARS: dict[str, list[int]] = {
+    "subj-pure-math": list(range(2010, 2027)),      # 17 years (2010–2026)
+    "subj-applied-math": list(range(2010, 2027)),   # 17 years (2010–2026)
+    "subj-physics": list(range(2010, 2027)),        # 17 years (2010–2026)
+    "subj-ict": list(range(2011, 2027)),            # 16 years (2011–2026)
+}
+
+
+def get_years_for_subject(subject_id: str) -> list[int]:
+    """Return official A/L past-paper year range for a subject (ICT starts 2011)."""
+    return list(SUBJECT_PAPER_YEARS.get(subject_id, PAST_PAPER_YEARS))
+
+
+# Complete Syllabus Past-Paper Question Bank (2,122 questions total):
+# Physics 2010-2026: 17*50 MCQ (850) + 17*4 Structured (68) = 918
+# ICT 2011-2026:     16*50 MCQ (800) + 16*4 Structured (64) = 864
+# Pure 2010-2026:    17*10 Short (170)
+# Applied 2010-2026: 17*10 Short (170)
+DAILY_QUESTION_BANK: list[dict[str, object]] = [
+    {
+        "subject_id": "subj-physics",
+        "question_type": "mcq",
+        "label": "MCQ",
+        "per_year": 50,
+        "years": SUBJECT_PAPER_YEARS["subj-physics"],
+        "target": 50 * len(SUBJECT_PAPER_YEARS["subj-physics"]),
+    },
+    {
+        "subject_id": "subj-physics",
+        "question_type": "structured",
+        "label": "Structured Questions",
+        "per_year": 4,
+        "years": SUBJECT_PAPER_YEARS["subj-physics"],
+        "target": 4 * len(SUBJECT_PAPER_YEARS["subj-physics"]),
+    },
+    {
+        "subject_id": "subj-ict",
+        "question_type": "mcq",
+        "label": "MCQ",
+        "per_year": 50,
+        "years": SUBJECT_PAPER_YEARS["subj-ict"],
+        "target": 50 * len(SUBJECT_PAPER_YEARS["subj-ict"]),
+    },
+    {
+        "subject_id": "subj-ict",
+        "question_type": "structured",
+        "label": "Structured Questions",
+        "per_year": 4,
+        "years": SUBJECT_PAPER_YEARS["subj-ict"],
+        "target": 4 * len(SUBJECT_PAPER_YEARS["subj-ict"]),
+    },
+    {
+        "subject_id": "subj-pure-math",
+        "question_type": "short",
+        "label": "Short Questions",
+        "per_year": 10,
+        "years": SUBJECT_PAPER_YEARS["subj-pure-math"],
+        "target": 10 * len(SUBJECT_PAPER_YEARS["subj-pure-math"]),
+    },
+    {
+        "subject_id": "subj-applied-math",
+        "question_type": "short",
+        "label": "Short Questions",
+        "per_year": 10,
+        "years": SUBJECT_PAPER_YEARS["subj-applied-math"],
+        "target": 10 * len(SUBJECT_PAPER_YEARS["subj-applied-math"]),
+    },
+]
+SYLLABUS_TOTAL_QUESTIONS: int = sum(int(item["target"]) for item in DAILY_QUESTION_BANK)
+
 DEFAULT_DAILY_TARGET = 15
 DEFAULT_DAILY_DISTRIBUTION = {
     "subj-pure-math": 3,
@@ -171,7 +254,7 @@ ACHIEVEMENT_DEFS: list[dict[str, object]] = [
     {"id": "completed_100", "title": "100 Questions Completed", "desc": "Complete 100 past-paper questions", "metric": "total_completed", "target": 100, "color": "#14B8A6"},
     {"id": "completed_500", "title": "500 Questions Completed", "desc": "Master 500 past-paper questions", "metric": "total_completed", "target": 500, "color": "#F59E0B"},
     {"id": "streak_7", "title": "7-Day Streak", "desc": "Practice questions 7 days in a row", "metric": "best_streak", "target": 7, "color": "#22C55E"},
-    {"id": "streak_30", "title": "30-Day Streak", "desc": "Practice questions 30 days in a row", "metric": "best_streak", "target": 30, "color": "#172554"},
+    {"id": "streak_30", "title": "30-Day Streak", "desc": "Practice questions 30 days in a row", "metric": "best_streak", "target": 30, "color": "#2563EB"},
     {"id": "daily_target", "title": "Daily Target Achieved", "desc": "Hit your daily practice target", "metric": "best_daily_ratio", "target": 100, "color": "#22C55E"},
     {"id": "papers_5", "title": "5 Papers Completed", "desc": "Mark 5 full/teacher papers complete", "metric": "papers_completed", "target": 5, "color": "#2563EB"},
 ]
@@ -208,7 +291,7 @@ REMINDER_CHOICES = [
     (1440, "1 day before"),
 ]
 
-# Modern SaaS Productivity Light & Dark Palettes
+# Modern SaaS Productivity Light & Pure Black Dark Palettes
 LIGHT_PALETTE = {
     "bg_main": "#F5F7FC",
     "shell": "#FFFFFF",
@@ -232,21 +315,21 @@ LIGHT_PALETTE = {
 }
 
 DARK_PALETTE = {
-    "bg_main": "#111827",
-    "shell": "#151F30",
-    "card": "#1F2937",
-    "soft_card": "#263244",
-    "sidebar": "#0F172A",
-    "sidebar_hover": "#1E293B",
+    "bg_main": "#000000",
+    "shell": "#050507",
+    "card": "#0B0B0E",
+    "soft_card": "#121216",
+    "sidebar": "#070709",
+    "sidebar_hover": "#18181D",
     "primary": "#2563EB",
     "primary_hover": "#3B82F6",
-    "navy": "#E2E8F0",
-    "light_blue": "#1E2D4A",
-    "text_main": "#F3F4F6",
-    "text_muted": "#9CA3AF",
-    "border": "#334155",
-    "gridline": "#2B374A",
-    "input_bg": "#111827",
+    "navy": "#FAFAFA",
+    "light_blue": "#18181D",
+    "text_main": "#FAFAFA",
+    "text_muted": "#A1A1AA",
+    "border": "#26262E",
+    "gridline": "#1D1D24",
+    "input_bg": "#08080B",
     "purple": "#A78BFA",
     "teal": "#2DD4BF",
     "orange": "#FBBF24",
@@ -280,9 +363,9 @@ def get_subject_visual(subject_id: str | None, subject_name: str = "", theme: st
                 "name": subject_name or "General",
                 "short": subject_name or "General",
                 "color": "#2563EB",
-                "soft": "#1E2D4A" if theme == "dark" else "#EFF6FF",
+                "soft": "#16161D" if theme == "dark" else "#EFF6FF",
                 "text": "#60A5FA" if theme == "dark" else "#1D4ED8",
-                "border": "#334155" if theme == "dark" else "#DBEAFE",
+                "border": "#27272A" if theme == "dark" else "#DBEAFE",
             }
     is_dark = theme == "dark"
     return {

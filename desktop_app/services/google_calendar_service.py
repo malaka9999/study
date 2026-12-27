@@ -18,12 +18,13 @@ Security guarantees:
 from __future__ import annotations
 
 import json
-import shutil
+import os
 import socket
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from config import GOOGLE_CREDENTIALS_PATH, GOOGLE_TOKEN_PATH
 from database.db import DatabaseManager, utc_now_iso
@@ -36,8 +37,11 @@ from database.repositories import (
     TimetableRepository,
 )
 
-# Least-privilege scope: create, view, update, and delete events on calendars the user owns.
-GOOGLE_CALENDAR_SCOPES = ["https://www.googleapis.com/auth/calendar.events.owned"]
+# Full calendar + events scopes so both primary calendar metadata (email) and event sync succeed cleanly.
+GOOGLE_CALENDAR_SCOPES = [
+    "https://www.googleapis.com/auth/calendar",
+    "https://www.googleapis.com/auth/calendar.events",
+]
 
 WEEKDAY_TO_BYDAY = {
     "Monday": "MO",
@@ -77,6 +81,73 @@ def _next_date_for_weekday(day_name: str, reference: date | None = None) -> date
     return ref + timedelta(days=delta)
 
 
+def _ensure_ssl_certs() -> None:
+    """Ensure PyInstaller Windows builds always resolve TLS root certificates cleanly."""
+    try:
+        import certifi
+        ca_path = certifi.where()
+        if ca_path and Path(ca_path).exists():
+            os.environ.setdefault("SSL_CERT_FILE", ca_path)
+            os.environ.setdefault("REQUESTS_CA_BUNDLE", ca_path)
+    except Exception:
+        pass
+
+
+def normalize_credentials_payload(parsed: dict[str, Any]) -> tuple[dict[str, Any], list[int]]:
+    """Validate and normalize a Google OAuth Client JSON ('installed' or 'web') for InstalledAppFlow.
+
+    Returns (normalized_dict, preferred_ports).
+    """
+    if not isinstance(parsed, dict):
+        raise GoogleCalendarError("Credentials JSON must be a JSON object.", code="invalid_credentials")
+
+    if parsed.get("type") == "service_account":
+        raise GoogleCalendarError(
+            "Service Account JSON is not supported for personal Google Calendar sign-in. "
+            "Please download an OAuth 2.0 Client ID JSON (Desktop app or Web app) from Google Cloud Console -> Credentials.",
+            code="invalid_credentials",
+        )
+
+    section_key = "installed" if "installed" in parsed else ("web" if "web" in parsed else "")
+    if not section_key or not isinstance(parsed.get(section_key), dict):
+        raise GoogleCalendarError(
+            "This file is not a valid Google OAuth client JSON (missing 'installed' or 'web' section). "
+            "In Google Cloud Console -> APIs & Services -> Credentials, create an OAuth 2.0 Client ID (Desktop app) and download its JSON.",
+            code="invalid_credentials",
+        )
+
+    cfg = dict(parsed[section_key])
+    client_id = str(cfg.get("client_id") or "").strip()
+    if not client_id:
+        raise GoogleCalendarError("Credentials JSON is missing 'client_id'.", code="invalid_credentials")
+
+    raw_redirects = cfg.get("redirect_uris") or []
+    if not isinstance(raw_redirects, list):
+        raw_redirects = []
+
+    preferred_ports: list[int] = []
+    normalized_redirects: list[str] = []
+    for uri in raw_redirects:
+        u = str(uri).strip()
+        if not u:
+            continue
+        normalized_redirects.append(u)
+        parsed_uri = urlparse(u)
+        if parsed_uri.hostname in ("localhost", "127.0.0.1") and parsed_uri.port:
+            if parsed_uri.port not in preferred_ports:
+                preferred_ports.append(parsed_uri.port)
+
+    if "http://localhost" not in normalized_redirects:
+        normalized_redirects.append("http://localhost")
+    cfg["redirect_uris"] = normalized_redirects
+    if "auth_uri" not in cfg:
+        cfg["auth_uri"] = "https://accounts.google.com/o/oauth2/auth"
+    if "token_uri" not in cfg:
+        cfg["token_uri"] = "https://oauth2.googleapis.com/token"
+
+    return {"installed": cfg}, preferred_ports
+
+
 class GoogleCalendarService:
     """Handles OAuth 2.0 Installed App auth, deduplicated event sync, and offline retries."""
 
@@ -114,23 +185,20 @@ class GoogleCalendarService:
         return self.credentials_path.exists() and self.credentials_path.stat().st_size > 10
 
     def import_credentials_file(self, source_path: Path | str) -> Path:
-        """Validate and copy a user-downloaded Google Desktop OAuth credentials.json file."""
+        """Validate, normalize, and store a user-downloaded Google OAuth credentials.json file."""
         src = Path(source_path)
         if not src.exists():
             raise GoogleCalendarError(f"Credentials file not found: {src}", code="missing_credentials")
         try:
-            parsed = json.loads(src.read_text(encoding="utf-8"))
+            parsed = json.loads(src.read_text(encoding="utf-8-sig"))
         except Exception as exc:
             raise GoogleCalendarError(f"Invalid credentials JSON file: {exc}", code="invalid_credentials") from exc
 
-        if "installed" not in parsed:
-            raise GoogleCalendarError(
-                "This file is not a Desktop App OAuth client JSON (missing 'installed' section). "
-                "Create an OAuth Client ID with Application type = 'Desktop app' in Google Cloud Console.",
-                code="invalid_credentials",
-            )
+        normalized, _ports = normalize_credentials_payload(parsed)
         self.credentials_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, self.credentials_path)
+        self.credentials_path.write_text(json.dumps(normalized, indent=2), encoding="utf-8")
+        # Clear stale error & force clean re-auth when new credentials are uploaded
+        self._last_error = ""
         return self.credentials_path
 
     def is_connected(self) -> bool:
@@ -153,7 +221,7 @@ class GoogleCalendarService:
             "last_error": self._last_error,
         }
 
-    def connect(self) -> dict[str, Any]:
+    def connect(self, timeout_seconds: int = 180) -> dict[str, Any]:
         """Launch Google's official Installed Application browser OAuth 2.0 flow."""
         if not self.libraries_available():
             raise GoogleCalendarError(
@@ -163,26 +231,56 @@ class GoogleCalendarService:
         if not self.has_credentials_file():
             raise GoogleCalendarError(
                 f"Google OAuth credentials.json not found.\n"
-                f"Place your Desktop App OAuth JSON file at:\n{self.credentials_path}",
+                f"Select your OAuth JSON file in Settings or place it at:\n{self.credentials_path}",
                 code="missing_credentials",
             )
 
+        _ensure_ssl_certs()
+        try:
+            raw = json.loads(self.credentials_path.read_text(encoding="utf-8-sig"))
+            normalized, preferred_ports = normalize_credentials_payload(raw)
+        except GoogleCalendarError:
+            raise
+        except Exception as exc:
+            self._last_error = str(exc)
+            raise GoogleCalendarError(f"Could not read credentials.json: {exc}", code="invalid_credentials") from exc
+
         from google_auth_oauthlib.flow import InstalledAppFlow
 
+        # Pick explicit localhost port if declared in 'web' redirect_uris, else dynamic free port 0
+        chosen_port = 0
+        for candidate in preferred_ports:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                if probe.connect_ex(("127.0.0.1", candidate)) != 0:
+                    chosen_port = candidate
+                    break
+
         try:
-            flow = InstalledAppFlow.from_client_secrets_file(
-                str(self.credentials_path),
-                GOOGLE_CALENDAR_SCOPES,
-            )
+            flow = InstalledAppFlow.from_client_config(normalized, GOOGLE_CALENDAR_SCOPES)
             creds = flow.run_local_server(
-                port=0,
-                prompt="select_account",
+                host="localhost",
+                port=chosen_port,
+                prompt="select_account consent",
+                access_type="offline",
                 open_browser=True,
+                timeout_seconds=timeout_seconds,
                 success_message="Google Calendar connected! You may close this browser tab and return to A/L Study Manager.",
             )
         except Exception as exc:
             self._last_error = str(exc)
-            raise GoogleCalendarError(f"Google sign-in failed or was cancelled: {exc}", code="oauth_failed") from exc
+            hint = ""
+            low = str(exc).lower()
+            if "redirect_uri_mismatch" in low:
+                hint = (
+                    "\n\nTip: Create a 'Desktop app' OAuth Client ID in Google Cloud Console "
+                    "(desktop clients allow any localhost callback port automatically)."
+                )
+            elif "timeout" in low:
+                hint = "\n\nSign-in timed out before Google redirected back. Please try connecting again."
+            raise GoogleCalendarError(
+                f"Google sign-in failed or was cancelled: {exc}{hint}",
+                code="oauth_failed",
+            ) from exc
 
         self.token_path.parent.mkdir(parents=True, exist_ok=True)
         self.token_path.write_text(creds.to_json(), encoding="utf-8")
@@ -212,12 +310,14 @@ class GoogleCalendarService:
         if not self.token_path.exists():
             raise GoogleCalendarError("Google Calendar is not connected.", code="not_connected", needs_reauth=True)
 
+        _ensure_ssl_certs()
         from google.auth.exceptions import RefreshError
         from google.auth.transport.requests import Request
         from google.oauth2.credentials import Credentials
 
         try:
-            creds = Credentials.from_authorized_user_file(str(self.token_path), GOOGLE_CALENDAR_SCOPES)
+            # Load authorized user without enforcing mismatched legacy scopes so older tokens still refresh smoothly
+            creds = Credentials.from_authorized_user_file(str(self.token_path))
             if not creds.valid:
                 if creds.expired and creds.refresh_token:
                     creds.refresh(Request())
@@ -239,15 +339,24 @@ class GoogleCalendarService:
         return self._build_service(creds)
 
     def _build_service(self, creds: Any) -> Any:
+        _ensure_ssl_certs()
         from googleapiclient.discovery import build
         return build("calendar", "v3", credentials=creds, cache_discovery=False)
 
     def _fetch_account_email(self, service: Any) -> str:
         try:
             cal = service.calendars().get(calendarId="primary").execute()
-            return str(cal.get("id") or "")
+            if cal.get("id"):
+                return str(cal["id"])
         except Exception:
-            return ""
+            pass
+        try:
+            entry = service.calendarList().get(calendarId="primary").execute()
+            if entry.get("id"):
+                return str(entry["id"])
+        except Exception:
+            pass
+        return ""
 
     def _subject_name_map(self) -> dict[str, str]:
         return {s["id"]: s["name"] for s in self.subjects_repo.list_all(active_only=False)}
