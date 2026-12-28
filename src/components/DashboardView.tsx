@@ -49,6 +49,8 @@ interface DashboardViewProps {
   onOpenTimer: (subjectId: string, autoStart: boolean) => void;
   onToggleTask: (id: string) => void;
   onAddPreset: (templateId: string) => void;
+  onAddQuickTask?: (title: string, subjectId: string) => void;
+  onDeleteTask?: (id: string) => void;
   onSaveWidgets: (widgetIds: string[]) => void;
 }
 
@@ -92,11 +94,15 @@ export function DashboardView({
   onOpenTimer,
   onToggleTask,
   onAddPreset,
+  onAddQuickTask,
+  onDeleteTask,
   onSaveWidgets,
 }: DashboardViewProps) {
   const isDark = state.settings.theme === 'dark';
   const [timeMode, setTimeMode] = useState<'daily' | 'weekly' | 'monthly'>('daily');
   const [widgetModalOpen, setWidgetModalOpen] = useState(false);
+  const [quickTaskTitle, setQuickTaskTitle] = useState('');
+  const [quickTaskSubject, setQuickTaskSubject] = useState(state.subjects[0]?.id ?? 'subj-physics');
 
   const activeWidgetIds = useMemo(
     () => normalizeWidgetIds(state.settings.home_widgets),
@@ -109,6 +115,7 @@ export function DashboardView({
 
   const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   const todayTasks = state.tasks.filter((t) => t.task_date === todayStr);
+  const todayTasksDone = todayTasks.filter((t) => t.is_completed).length;
   const dailyPct = Math.min(100, Math.round((analytics.todayCompleted * 100) / Math.max(1, analytics.todayTarget)));
   const dailyRemaining = Math.max(0, analytics.todayTarget - analytics.todayCompleted);
 
@@ -659,39 +666,107 @@ export function DashboardView({
           </div>
 
           <div className="border-t border-[#EFF6FF] pt-3">
-            <div className="mb-2 flex items-center justify-between">
-              <h3 className="text-xs font-bold text-[#1E293B]">Today&apos;s Tasks</h3>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h3 className="text-xs font-bold text-[#1E293B]">Today&apos;s Tasks</h3>
+                <span className="rounded-full bg-[#EFF6FF] px-2 py-0.5 text-[10px] font-bold text-[#2563EB] tabular-nums">
+                  {todayTasksDone}/{todayTasks.length} done
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={() => onNavigate('tasks')}
                 className="text-xs font-semibold text-[#2563EB] hover:underline"
               >
-                All
+                All Tasks
               </button>
             </div>
-            <div className="space-y-2">
-              {todayTasks.slice(0, 4).map((task) => {
+
+            {onAddQuickTask && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!quickTaskTitle.trim()) return;
+                  onAddQuickTask(quickTaskTitle, quickTaskSubject);
+                  setQuickTaskTitle('');
+                }}
+                className="mb-2.5 flex flex-wrap items-center gap-1.5"
+              >
+                <input
+                  type="text"
+                  value={quickTaskTitle}
+                  onChange={(e) => setQuickTaskTitle(e.target.value)}
+                  placeholder="Add a task for today..."
+                  className="min-w-[140px] flex-1 rounded-lg border border-[#DBEAFE] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#1E293B] outline-none focus:border-[#2563EB]"
+                />
+                <select
+                  value={quickTaskSubject}
+                  onChange={(e) => setQuickTaskSubject(e.target.value)}
+                  aria-label="Subject"
+                  className="rounded-lg border border-[#DBEAFE] bg-[#FFFFFF] px-2 py-1.5 text-[11px] font-medium text-[#1E293B] outline-none focus:border-[#2563EB]"
+                >
+                  {state.subjects.map((subj) => (
+                    <option key={subj.id} value={subj.id}>
+                      {getSubjectVisual(subj.id, subj.name, isDark).short}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-[#2563EB] px-2.5 py-1.5 text-[11px] font-bold text-[#FFFFFF] hover:bg-[#1D4ED8]"
+                >
+                  + Add
+                </button>
+              </form>
+            )}
+
+            <div className="max-h-56 space-y-2 overflow-y-auto pr-0.5">
+              {todayTasks.map((task) => {
                 const vis = getSubjectVisual(task.subject_id, '', isDark);
                 return (
-                  <label
+                  <div
                     key={task.id}
-                    className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-[#DBEAFE] bg-[#F5F8FF] px-3 py-2 text-xs"
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[#DBEAFE] bg-[#F5F8FF] px-3 py-2 text-xs"
                     style={{borderLeftWidth: 3, borderLeftColor: vis.color}}
                   >
-                    <input
-                      type="checkbox"
-                      checked={task.is_completed}
-                      onChange={() => onToggleTask(task.id)}
-                      className="accent-[#2563EB]"
-                    />
-                    <span className={`truncate font-semibold ${task.is_completed ? 'line-through text-[#64748B]' : 'text-[#1E293B]'}`}>
-                      {task.title}
-                    </span>
-                  </label>
+                    <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={task.is_completed}
+                        onChange={() => onToggleTask(task.id)}
+                        className="h-4 w-4 shrink-0 cursor-pointer accent-[#2563EB]"
+                      />
+                      <span
+                        className={`truncate font-semibold ${
+                          task.is_completed ? 'line-through text-[#64748B]' : 'text-[#1E293B]'
+                        }`}
+                      >
+                        {task.title}
+                      </span>
+                    </label>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span
+                        className="rounded-md px-1.5 py-0.5 text-[10px] font-bold"
+                        style={{backgroundColor: vis.soft, color: vis.text}}
+                      >
+                        {vis.short}
+                      </span>
+                      {onDeleteTask && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteTask(task.id)}
+                          aria-label={`Delete ${task.title}`}
+                          className="rounded p-0.5 text-[#64748B] hover:bg-[#EFF6FF] hover:text-[#EF4444]"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 );
               })}
               {todayTasks.length === 0 && (
-                <p className="text-xs text-[#64748B]">Click a quick preset below to add one instantly.</p>
+                <p className="text-xs text-[#64748B]">Add a task above or click a quick preset below.</p>
               )}
             </div>
             <div className="mt-2.5 flex flex-wrap gap-1.5">

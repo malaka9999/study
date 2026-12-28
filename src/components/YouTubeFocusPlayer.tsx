@@ -122,12 +122,12 @@ export function YouTubeFocusPlayer({
   externalTrigger = 0,
 }: YouTubeFocusPlayerProps) {
   const playerMountId = useId().replace(/:/g, '_');
-  const stageRef = useRef<HTMLDivElement | null>(null);
+  const playerShellRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YTPlayer | null>(null);
 
   const [urlInput, setUrlInput] = useState(externalUrl);
   const [videoId, setVideoId] = useState<string | null>(() => extractYouTubeVideoId(externalUrl));
-  const [videoTitle, setVideoTitle] = useState(externalTitle || 'Class Recording Focus Player');
+  const [videoTitle, setVideoTitle] = useState(externalTitle || 'Class Recording');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [speed, setSpeed] = useState<number>(1);
   const [quality, setQuality] = useState<string>('medium');
@@ -165,7 +165,7 @@ export function YouTubeFocusPlayer({
       host.appendChild(targetEl);
 
       playerRef.current?.destroy();
-      // Always use standard www.youtube.com host (not youtube-nocookie.com) so mobile ISP YouTube data packs zero-rate traffic cleanly.
+      // Official youtube.com host preserves mobile ISP YouTube Data Pack zero-rating
       playerRef.current = new window.YT.Player(targetEl, {
         host: 'https://www.youtube.com',
         videoId,
@@ -175,8 +175,8 @@ export function YouTubeFocusPlayer({
           modestbranding: 1,
           iv_load_policy: 3,
           playsinline: 1,
-          controls: 0,
-          fs: 0,
+          controls: 1,
+          fs: 1,
         },
         events: {
           onReady: (ev) => {
@@ -213,7 +213,6 @@ export function YouTubeFocusPlayer({
       playerRef.current?.destroy();
       playerRef.current = null;
     };
-    // Intentionally re-init only when videoId changes; speed & quality updates use player API methods directly
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [videoId, playerMountId]);
 
@@ -228,7 +227,7 @@ export function YouTubeFocusPlayer({
         setCurrentTime(cur);
         if (dur > 0) setDuration(dur);
       } catch {
-        // Ignore transient player state
+        // Ignore transient state
       }
     }, 350);
     return () => window.clearInterval(timer);
@@ -299,44 +298,59 @@ export function YouTubeFocusPlayer({
   };
 
   const handleFullscreen = () => {
-    const el = stageRef.current;
+    const el = playerShellRef.current;
     if (!el) return;
     if (document.fullscreenElement) {
       void document.exitFullscreen();
     } else {
-      void el.requestFullscreen();
+      void el.requestFullscreen?.();
     }
   };
 
+  useEffect(() => {
+    if (!videoId) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
+      if (ev.key === 'f' || ev.key === 'F') {
+        ev.preventDefault();
+        handleFullscreen();
+      } else if (ev.key === ' ') {
+        ev.preventDefault();
+        handleTogglePlay();
+      } else if (ev.key === 'ArrowLeft') {
+        ev.preventDefault();
+        handleSkip(-10);
+      } else if (ev.key === 'ArrowRight') {
+        ev.preventDefault();
+        handleSkip(10);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videoId, isPlaying, ended, duration]);
+
   return (
-    <section
-      ref={stageRef}
-      className="rounded-2xl border border-[#DBEAFE] bg-[#FFFFFF] p-4 sm:p-5 card-shadow space-y-3.5"
-    >
+    <section className="rounded-2xl border border-[#DBEAFE] bg-[#FFFFFF] p-4 sm:p-5 card-shadow space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#EFF6FF] text-[#2563EB]">
+          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#EFF6FF] text-[#2563EB]">
             <Tv className="h-4 w-4" />
           </span>
           <div>
-            <h2 className="text-sm font-bold text-[#1E293B]">
-              Distraction-Free Class Recording Player
-            </h2>
+            <h2 className="text-sm font-bold text-[#1E293B]">Class Recording Player</h2>
             <p className="text-[11px] text-[#64748B]">
-              Streams via official <code className="font-mono">youtube.com</code> (YouTube Data Pack compatible, zero suggested videos).
+              Zero suggested videos · Data Pack compatible · Press <kbd className="font-mono font-bold">F</kbd> for fullscreen
             </p>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#DBEAFE] bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-bold text-[#2563EB]">
-            <Smartphone className="h-3.5 w-3.5" />
-            YouTube Data Pack Ready
-          </span>
-          <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#DBEAFE] bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-bold text-[#2563EB]">
-            <ShieldCheck className="h-3.5 w-3.5" />
-            Focus Lock · Up to 2x
-          </span>
-        </div>
+        <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#DBEAFE] bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-bold text-[#2563EB]">
+          <Smartphone className="h-3.5 w-3.5" />
+          YouTube Data Pack Ready
+        </span>
       </div>
 
       <form onSubmit={handleLoadUrl} className="flex flex-wrap items-center gap-2">
@@ -344,15 +358,15 @@ export function YouTubeFocusPlayer({
           type="text"
           value={urlInput}
           onChange={(e) => setUrlInput(e.target.value)}
-          placeholder="Paste YouTube recording link (https://www.youtube.com/watch?v=... or https://youtu.be/...)"
-          className="min-w-[240px] flex-1 rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3.5 py-2 text-sm text-[#1E293B] focus:border-[#2563EB] focus:outline-none"
+          placeholder="Paste YouTube link (https://www.youtube.com/watch?v=... or https://youtu.be/...)"
+          className="min-w-[220px] flex-1 rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3.5 py-2 text-sm text-[#1E293B] focus:border-[#2563EB] focus:outline-none"
         />
         <button
           type="submit"
           className="inline-flex items-center gap-1.5 rounded-xl bg-[#2563EB] px-4 py-2 text-xs font-bold text-[#FFFFFF] hover:bg-[#1D4ED8]"
         >
           <Play className="h-3.5 w-3.5" />
-          Play Recording
+          Play
         </button>
         {videoId && (
           <>
@@ -360,15 +374,18 @@ export function YouTubeFocusPlayer({
               href={`https://m.youtube.com/watch?v=${videoId}`}
               target="_blank"
               rel="noreferrer"
-              title="Open directly on m.youtube.com if your teacher disabled embedding or ISP pack requires direct YouTube domain"
+              title="Open directly on m.youtube.com if your teacher disabled embedding"
               className="inline-flex items-center gap-1 rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3 py-2 text-xs font-semibold text-[#2563EB] hover:bg-[#EFF6FF]"
             >
               <ExternalLink className="h-3.5 w-3.5" />
-              Direct m.youtube.com
+              m.youtube.com
             </a>
             <button
               type="button"
               onClick={() => {
+                if (document.fullscreenElement) {
+                  void document.exitFullscreen();
+                }
                 playerRef.current?.destroy();
                 playerRef.current = null;
                 setVideoId(null);
@@ -380,7 +397,7 @@ export function YouTubeFocusPlayer({
               className="inline-flex items-center gap-1 rounded-xl border border-[#DBEAFE] bg-[#FFFFFF] px-3 py-2 text-xs font-semibold text-[#64748B] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
             >
               <X className="h-3.5 w-3.5" />
-              Close Player
+              Close
             </button>
           </>
         )}
@@ -393,16 +410,22 @@ export function YouTubeFocusPlayer({
       )}
 
       {videoId && (
-        <div className="space-y-3">
-          <div className="relative aspect-video w-full overflow-hidden rounded-2xl border border-[#DBEAFE] bg-[#000000]">
+        /* Unified dark theater shell — fullscreen expands strictly THIS container edge-to-edge */
+        <div
+          ref={playerShellRef}
+          className={`flex flex-col overflow-hidden bg-[#000000] ${
+            isFullscreen ? 'h-screen w-screen' : 'rounded-2xl border border-[#27272A]'
+          }`}
+        >
+          <div className={`relative w-full bg-[#000000] ${isFullscreen ? 'flex-1 min-h-0' : 'aspect-video'}`}>
             <div id={playerMountId} className="h-full w-full [&>iframe]:h-full [&>iframe]:w-full" />
 
-            {/* Shield overlay when video ends so YouTube related-video cards cannot distract the student */}
+            {/* Shield overlay when video ends so YouTube related-video cards never show */}
             {ended && (
               <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-[#000000]/92 p-4 text-center">
                 <p className="text-base font-bold text-[#FFFFFF]">Recording Finished — Great Focus!</p>
                 <p className="text-xs text-[#A1A1AA]">
-                  Suggested videos are hidden to keep your A/L study flow uninterrupted.
+                  Suggested videos are hidden to keep your study flow uninterrupted.
                 </p>
                 <button
                   type="button"
@@ -410,33 +433,31 @@ export function YouTubeFocusPlayer({
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[#2563EB] px-4 py-2 text-xs font-bold text-[#FFFFFF] hover:bg-[#1D4ED8]"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  Watch Recording Again
+                  Watch Again
                 </button>
               </div>
             )}
           </div>
 
-          {/* Custom Distraction-Free Transport, Skip (-30/-10/+10/+30), Speed (0.75x–2x) & Data Saver Bar */}
-          <div className="rounded-xl border border-[#DBEAFE] bg-[#F5F8FF] p-3 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-bold text-[#1E293B] truncate">{videoTitle}</span>
-              <span className="font-mono font-semibold text-[#64748B] tabular-nums">
+          {/* Sleek Dark Control Bar (always visible & styled cleanly inside theater and fullscreen) */}
+          <div className="border-t border-[#27272A] bg-[#09090B] px-3.5 py-2.5 text-[#FAFAFA] space-y-2">
+            <div className="flex items-center gap-3 text-xs">
+              <span className="truncate font-semibold text-[#E4E4E7]">{videoTitle}</span>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(1, Math.floor(duration))}
+                value={Math.min(Math.floor(currentTime), Math.max(1, Math.floor(duration)))}
+                onChange={(e) => handleSeek(Number(e.target.value))}
+                className="h-1.5 flex-1 cursor-pointer accent-[#2563EB]"
+                aria-label="Seek recording timeline"
+              />
+              <span className="shrink-0 font-mono text-[11px] font-semibold text-[#A1A1AA] tabular-nums">
                 {formatTime(currentTime)} / {formatTime(duration)}
               </span>
             </div>
 
-            <input
-              type="range"
-              min={0}
-              max={Math.max(1, Math.floor(duration))}
-              value={Math.min(Math.floor(currentTime), Math.max(1, Math.floor(duration)))}
-              onChange={(e) => handleSeek(Number(e.target.value))}
-              className="h-1.5 w-full cursor-pointer accent-[#2563EB]"
-              aria-label="Seek recording timeline"
-            />
-
             <div className="flex flex-wrap items-center justify-between gap-2">
-              {/* Play/Pause & Skip Controls */}
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
@@ -451,7 +472,7 @@ export function YouTubeFocusPlayer({
                     key={delta}
                     type="button"
                     onClick={() => handleSkip(delta)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#DBEAFE] bg-[#FFFFFF] px-2.5 py-1.5 text-xs font-bold text-[#1E293B] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#27272A] bg-[#18181B] px-2.5 py-1.5 text-xs font-bold text-[#FAFAFA] hover:border-[#2563EB] hover:bg-[#27272A]"
                   >
                     {delta < 0 ? <RotateCcw className="h-3 w-3" /> : <RotateCw className="h-3 w-3" />}
                     {delta > 0 ? `+${delta}s` : `${delta}s`}
@@ -459,9 +480,7 @@ export function YouTubeFocusPlayer({
                 ))}
               </div>
 
-              {/* Speed Controls (including 2x), Data Saver Quality + Fullscreen */}
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-bold text-[#64748B] mr-0.5">Speed:</span>
                 {SPEED_OPTIONS.map((rate) => {
                   const active = speed === rate;
                   return (
@@ -472,7 +491,7 @@ export function YouTubeFocusPlayer({
                       className={`rounded-lg px-2 py-1 text-xs font-bold tabular-nums transition-colors ${
                         active
                           ? 'bg-[#2563EB] text-[#FFFFFF]'
-                          : 'border border-[#DBEAFE] bg-[#FFFFFF] text-[#1E293B] hover:bg-[#EFF6FF]'
+                          : 'border border-[#27272A] bg-[#18181B] text-[#E4E4E7] hover:border-[#2563EB]'
                       }`}
                     >
                       {rate}x
@@ -482,7 +501,7 @@ export function YouTubeFocusPlayer({
                 <select
                   value={quality}
                   onChange={(e) => handleQuality(e.target.value)}
-                  className="rounded-lg border border-[#DBEAFE] bg-[#FFFFFF] px-2 py-1 text-xs font-bold text-[#1E293B]"
+                  className="rounded-lg border border-[#27272A] bg-[#18181B] px-2 py-1 text-xs font-bold text-[#FAFAFA]"
                   title="Mobile Data Saver Quality"
                 >
                   {QUALITY_OPTIONS.map((opt) => (
@@ -494,8 +513,8 @@ export function YouTubeFocusPlayer({
                 <button
                   type="button"
                   onClick={handleFullscreen}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#DBEAFE] bg-[#FFFFFF] px-2.5 py-1.5 text-xs font-bold text-[#1E293B] hover:bg-[#EFF6FF]"
-                  title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#18181B] border border-[#27272A] px-2.5 py-1.5 text-xs font-bold text-[#FAFAFA] hover:border-[#2563EB] hover:bg-[#27272A]"
+                  title={isFullscreen ? 'Exit Fullscreen (Esc)' : 'Fullscreen (F)'}
                 >
                   {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
                   {isFullscreen ? 'Exit' : 'Fullscreen'}

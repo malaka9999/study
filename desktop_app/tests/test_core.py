@@ -972,9 +972,9 @@ class TestALStudyManagerCore(unittest.TestCase):
             self.assertIn("rel: 0", html_doc)
             self.assertIn('host: "https://www.youtube.com"', html_doc)
             self.assertIn("setQuality(", html_doc)
-            self.assertIn("setSpeed(2)", html_doc)
-            self.assertIn("skipBy(-30)", html_doc)
-            self.assertIn("skipBy(30)", html_doc)
+            self.assertIn("window.setSpeed", html_doc)
+            self.assertIn("window.skipBy", html_doc)
+            self.assertIn("window.toggleFullscreen", html_doc)
             self.assertIn("end-shield", html_doc)
             focus_js = build_youtube_focus_injection_script()
             self.assertIn("__alFocusSkip", focus_js)
@@ -1094,6 +1094,135 @@ class TestALStudyManagerCore(unittest.TestCase):
         m_after_untick = analytics.get_dashboard_metrics(reference_date=date.today())
         self.assertEqual(m_after_untick["completed_questions"], 16)
         self.assertEqual(q_repo.count_summary()["completed"], 1)
+
+    def test_google_calendar_stdlib_fallback_and_bundling(self) -> None:
+        import io
+        import json
+        import time
+        import urllib.error
+        from datetime import date
+        from unittest.mock import patch
+
+        from database.repositories import CalendarEventRepository
+        from services import google_calendar_service as gcs
+
+        cal_repo = CalendarEventRepository(self.db)
+        cred_path = Path(self.tmp.name) / "google_fallback" / "credentials.json"
+        tok_path = Path(self.tmp.name) / "google_fallback" / "token.json"
+        cred_path.parent.mkdir(parents=True, exist_ok=True)
+        cred_path.write_text(
+            json.dumps(
+                {
+                    "installed": {
+                        "client_id": "test-client-id.apps.googleusercontent.com",
+                        "client_secret": "test-client-secret",
+                        "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+                        "token_uri": "https://oauth2.googleapis.com/token",
+                        "redirect_uris": ["http://localhost"],
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        tok_path.write_text(
+            json.dumps(
+                {
+                    "token": "expired-access-token",
+                    "refresh_token": "valid-refresh-token",
+                    "token_uri": "https://oauth2.googleapis.com/token",
+                    "client_id": "test-client-id.apps.googleusercontent.com",
+                    "client_secret": "test-client-secret",
+                    "scopes": gcs.GOOGLE_CALENDAR_SCOPES,
+                    "expiry": "2020-01-01T00:00:00Z",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # Even if Google SDK libraries are absent (e.g. stripped in frozen env), service remains usable
+        with patch.object(gcs.GoogleCalendarService, "_sdk_available", return_value=False):
+            svc = gcs.GoogleCalendarService(self.db, credentials_path=cred_path, token_path=tok_path)
+            self.assertTrue(svc.libraries_available())
+            self.assertTrue(svc.is_connected())
+
+            calls: list[tuple[str, str]] = []
+
+            class _FakeResp:
+                def __init__(self, payload: dict) -> None:
+                    self._raw = json.dumps(payload).encode("utf-8")
+
+                def read(self) -> bytes:
+                    return self._raw
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_args):
+                    return False
+
+            def fake_urlopen(req, context=None, timeout=25):
+                method = req.get_method()
+                url = req.full_url
+                calls.append((method, url))
+                if "oauth2.googleapis.com/token" in url:
+                    return _FakeResp({"access_token": "fresh-access-token", "expires_in": 3600})
+                if method == "GET" and "/users/me/calendarList/primary" in url:
+                    return _FakeResp({"id": "student@example.com"})
+                if method == "GET" and "/calendars/primary/events" in url:
+                    return _FakeResp({"items": []})
+                if method == "POST" and "/calendars/primary/events" in url:
+                    return _FakeResp({"id": "g-evt-999"})
+                if method == "DELETE":
+                    raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(b"not found"))
+                return _FakeResp({})
+
+            ev = cal_repo.upsert(
+                {
+                    "id": "cal-stdlib-1",
+                    "title": "Pure Math Integration",
+                    "event_type": "study",
+                    "subject_id": "subj-pure-math",
+                    "event_date": date.today().isoformat(),
+                    "start_time": "10:00",
+                    "end_time": "11:30",
+                    "description": "Practice",
+                }
+            )
+            svc.queue_event_upsert(ev)
+            with patch.object(gcs.urllib.request, "urlopen", side_effect=fake_urlopen):
+                cal_api = svc._get_stdlib_service()
+                email = svc._fetch_account_email(cal_api)
+                self.assertEqual(email, "student@example.com")
+                synced = svc.sync_pending()
+                self.assertEqual(synced["synced"], 1)
+                self.assertEqual(synced["failed"], 0)
+
+                # Verify refresh wrote fresh token into token.json
+                updated_tok = json.loads(tok_path.read_text(encoding="utf-8"))
+                self.assertEqual(updated_tok["token"], "fresh-access-token")
+
+                # Verify 404 error adapter maps cleanly via _StdlibHttpError
+                with self.assertRaises(gcs._StdlibHttpError) as ctx:
+                    cal_api.events().delete(calendarId="primary", eventId="missing-evt").execute()
+                self.assertEqual(ctx.exception.resp.status, 404)
+
+            updated_ev = cal_repo.get_by_id(ev["id"])
+            self.assertEqual(updated_ev["google_event_id"], "g-evt-999")
+            self.assertTrue(any("POST" == m and "/calendars/primary/events" in u for m, u in calls))
+
+        # Verify build_exe.spec uses collect_all for Google libraries and youtube/dashboard fixes are intact
+        spec_text = (ROOT / "build_exe.spec").read_text(encoding="utf-8")
+        self.assertIn("collect_all(pkg)", spec_text)
+        for pkg in ("googleapiclient", "google.auth", "google_auth_oauthlib", "certifi"):
+            self.assertIn(f'"{pkg}"', spec_text)
+
+        yt_text = (ROOT / "ui" / "youtube_player.py").read_text(encoding="utf-8")
+        self.assertIn("fullScreenRequested", yt_text)
+        self.assertIn("_FullscreenStageWindow", yt_text)
+
+        dash_text = (ROOT / "ui" / "dashboard_view.py").read_text(encoding="utf-8")
+        self.assertIn("quick_task_input", dash_text)
+        self.assertIn("tasks_done_badge", dash_text)
 
 
 if __name__ == "__main__":

@@ -577,6 +577,32 @@ export default function App() {
     setShowPresetForm(false);
   };
 
+  const handleAddQuickTask = (title: string, subjectId: string) => {
+    const cleanTitle = title.trim();
+    if (!cleanTitle) return;
+    const nowIso = new Date().toISOString();
+    const task = {
+      id: makeId('task'),
+      subject_id: subjectId || (state.subjects[0]?.id ?? 'subj-physics'),
+      title: cleanTitle,
+      description: '',
+      task_date: todayIso(),
+      priority: 'Medium' as const,
+      is_completed: false,
+      reminder_time: '',
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    setState((prev) => ({
+      ...prev,
+      tasks: [task, ...prev.tasks],
+      sync_queue: [
+        ...prev.sync_queue,
+        {id: makeId('sync'), entity_type: 'tasks', entity_id: task.id, operation: 'upsert', created_at: nowIso},
+      ],
+    }));
+  };
+
   const handleToggleTask = (id: string) => {
     setState((prev) => ({
       ...prev,
@@ -772,6 +798,8 @@ export default function App() {
                 onOpenTimer={openQuickStudy}
                 onToggleTask={handleToggleTask}
                 onAddPreset={handleAddPresetTask}
+                onAddQuickTask={handleAddQuickTask}
+                onDeleteTask={handleDeleteTask}
                 onSaveWidgets={(widgetIds) =>
                   setState((prev) => ({
                     ...prev,

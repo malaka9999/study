@@ -94,8 +94,13 @@ class MainWindow(QMainWindow):
         self._manual_update_worker: UpdateCheckWorker | None = None
 
         self.setWindowTitle(APP_NAME)
-        self.resize(1340, 820)
-        self.setMinimumSize(1040, 680)
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            self.resize(min(1340, max(900, avail.width() - 24)), min(820, max(620, avail.height() - 24)))
+        else:
+            self.resize(1240, 760)
+        self.setMinimumSize(780, 540)
 
         self._nav_buttons: dict[str, QPushButton] = {}
         self._build_ui()
@@ -106,28 +111,28 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(2500, self._check_updates_on_startup)
 
     def _build_ui(self) -> None:
-        # Outer light-blue background (#F5F8FF) framing a large white rounded shell
+        # Outer background framing a clean rounded shell
         root = QWidget()
         root.setObjectName("rootWindow")
         self.setCentralWidget(root)
 
         frame_layout = QHBoxLayout(root)
-        frame_layout.setContentsMargins(6, 6, 6, 6)
+        frame_layout.setContentsMargins(4, 4, 4, 4)
 
         shell = QFrame()
         shell.setObjectName("appShell")
         outer = QHBoxLayout(shell)
-        outer.setContentsMargins(10, 10, 10, 10)
-        outer.setSpacing(10)
+        outer.setContentsMargins(8, 8, 8, 8)
+        outer.setSpacing(8)
         frame_layout.addWidget(shell)
 
-        # Floating rounded #EAF2FF sidebar card matching Screenshot 2
+        # Floating rounded sidebar card
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(232)
+        sidebar.setFixedWidth(206)
         sb = QVBoxLayout(sidebar)
-        sb.setContentsMargins(14, 20, 14, 18)
-        sb.setSpacing(6)
+        sb.setContentsMargins(12, 16, 12, 14)
+        sb.setSpacing(5)
 
         brand_row = QHBoxLayout()
         brand_row.setSpacing(10)
@@ -203,6 +208,7 @@ class MainWindow(QMainWindow):
         self.dashboard_view.open_settings_requested.connect(lambda: self._switch_page("settings"))
         self.dashboard_view.open_papers_requested.connect(lambda: self._switch_page("papers"))
         self.dashboard_view.open_daily_questions_requested.connect(lambda: self._switch_page("daily_questions"))
+        self.dashboard_view.open_tasks_requested.connect(lambda: self._switch_page("tasks"))
 
         self.daily_questions_view = DailyQuestionsView(self.daily_bank_repo, self.translator)
         self.daily_questions_view.data_changed.connect(self.dashboard_view.refresh)

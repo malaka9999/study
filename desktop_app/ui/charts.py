@@ -10,7 +10,7 @@ import math
 
 from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QVariantAnimation
 from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QToolTip, QWidget
+from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
 from config import get_palette
 
@@ -27,8 +27,8 @@ class CircularProgressWidget(QWidget):
         self._accent = "#2563EB"
         self._center_label = "0%"
         self._sub_label = "0 / 0"
-        self.setMinimumSize(size, size)
-        self.setMaximumSize(size + 32, size + 32)
+        self.setMinimumSize(min(130, size), min(130, size))
+        self.setMaximumSize(size + 24, size + 24)
         self._anim = QVariantAnimation(self)
         self._anim.setDuration(420)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -142,7 +142,8 @@ class BarChartWidget(QWidget):
         self._progress = 1.0
         self._bar_rects: list[tuple[QRectF, str]] = []
         self._hover_idx = -1
-        self.setMinimumHeight(185)
+        self.setMinimumSize(140, 175)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.MinimumExpanding)
         self.setMouseTracking(True)
         self._anim = QVariantAnimation(self)
         self._anim.setDuration(380)
@@ -263,7 +264,8 @@ class LineChartWidget(QWidget):
         self._theme = "light"
         self._points: list[tuple[QPointF, str]] = []
         self._hover_idx = -1
-        self.setMinimumHeight(185)
+        self.setMinimumSize(140, 175)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.MinimumExpanding)
         self.setMouseTracking(True)
 
     def set_theme(self, theme: str) -> None:
@@ -378,7 +380,8 @@ class DonutChartWidget(QWidget):
         self._theme = "light"
         self._hover_idx = -1
         self._slices: list[tuple[float, float, str]] = []
-        self.setMinimumHeight(185)
+        self.setMinimumSize(160, 175)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.MinimumExpanding)
         self.setMouseTracking(True)
 
     def set_theme(self, theme: str) -> None:
@@ -391,9 +394,9 @@ class DonutChartWidget(QWidget):
         self.update()
 
     def _chart_rect(self) -> QRectF:
-        side = min(self.width() * 0.56, self.height() - 24)
-        side = max(84.0, side)
-        return QRectF(14, (self.height() - side) / 2.0, side, side)
+        side = min(self.width() * 0.48, self.height() - 24)
+        side = max(76.0, side)
+        return QRectF(10, (self.height() - side) / 2.0, side, side)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         rect = self._chart_rect()

@@ -5,16 +5,36 @@ NOTE: Never bundle user-specific OAuth tokens (token.json), credentials.json, or
 """
 
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.hooks import collect_all
 
 block_cipher = None
 icon_file = str(Path("assets") / "icon.ico") if (Path("assets") / "icon.ico").exists() else None
 
-# Include Google API discovery & optional QtWebEngine resources required at runtime when packaged
+# Bundle complete Google API, OAuth2, TLS & HTTP packages cleanly into frozen Windows builds
 google_datas = []
-for pkg in ("googleapiclient", "httplib2", "certifi", "requests", "oauthlib", "requests_oauthlib"):
+google_binaries = []
+google_hiddenimports = []
+for pkg in (
+    "googleapiclient",
+    "google.auth",
+    "google_auth_oauthlib",
+    "google_auth_httplib2",
+    "httplib2",
+    "certifi",
+    "requests",
+    "oauthlib",
+    "requests_oauthlib",
+    "uritemplate",
+    "cachetools",
+    "rsa",
+    "pyasn1",
+    "pyasn1_modules",
+):
     try:
-        google_datas += collect_data_files(pkg)
+        d, b, h = collect_all(pkg)
+        google_datas += d
+        google_binaries += b
+        google_hiddenimports += h
     except Exception:
         pass
 
@@ -23,29 +43,41 @@ bundled_datas = [
     ("assets", "assets"),
 ] + google_datas
 
+base_hiddenimports = [
+    "sqlite3",
+    "csv",
+    "json",
+    "googleapiclient.discovery",
+    "googleapiclient.errors",
+    "google.auth.transport.requests",
+    "google.oauth2.credentials",
+    "google_auth_oauthlib.flow",
+    "google_auth_httplib2",
+    "httplib2",
+    "certifi",
+    "requests",
+    "oauthlib",
+    "requests_oauthlib",
+    "uritemplate",
+    "cachetools",
+    "rsa",
+    "pyasn1",
+    "pyasn1_modules",
+    "PySide6.QtWebEngineWidgets",
+    "PySide6.QtWebEngineCore",
+]
+seen_imports = set(base_hiddenimports)
+for imp in google_hiddenimports:
+    if imp not in seen_imports:
+        seen_imports.add(imp)
+        base_hiddenimports.append(imp)
+
 a = Analysis(
     ["main.py"],
     pathex=[],
-    binaries=[],
+    binaries=google_binaries,
     datas=bundled_datas,
-    hiddenimports=[
-        "sqlite3",
-        "csv",
-        "json",
-        "googleapiclient.discovery",
-        "googleapiclient.errors",
-        "google.auth.transport.requests",
-        "google.oauth2.credentials",
-        "google_auth_oauthlib.flow",
-        "google_auth_httplib2",
-        "httplib2",
-        "certifi",
-        "requests",
-        "oauthlib",
-        "requests_oauthlib",
-        "PySide6.QtWebEngineWidgets",
-        "PySide6.QtWebEngineCore",
-    ],
+    hiddenimports=base_hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

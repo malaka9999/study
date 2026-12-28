@@ -49,13 +49,13 @@ QMenu::item:selected {{
 QFrame#appShell {{
     background-color: {p["shell"]};
     border: 1px solid {p["border"]};
-    border-radius: 26px;
+    border-radius: 18px;
 }}
 
 QFrame#sidebar {{
     background-color: {p["sidebar"]};
     border: 1px solid {p["border"]};
-    border-radius: 22px;
+    border-radius: 16px;
 }}
 
 QLabel#brandBadge {{
@@ -67,13 +67,13 @@ QLabel#brandBadge {{
 }}
 
 QLabel#appTitle {{
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 700;
     color: {p["text_main"]};
 }}
 
 QLabel#welcomeTitle {{
-    font-size: 26px;
+    font-size: 22px;
     font-weight: 700;
     color: {p["text_main"]};
 }}
@@ -385,7 +385,24 @@ QTabBar::tab:selected {{
 
 QCheckBox {{
     color: {p["text_main"]};
-    spacing: 8px;
+    spacing: 9px;
+}}
+
+QCheckBox::indicator {{
+    width: 17px;
+    height: 17px;
+    border-radius: 5px;
+    border: 2px solid {p["primary"]};
+    background-color: {p["input_bg"]};
+}}
+
+QCheckBox::indicator:hover {{
+    background-color: {p["light_blue"]};
+}}
+
+QCheckBox::indicator:checked {{
+    background-color: {p["primary"]};
+    border: 2px solid {p["primary"]};
 }}
 
 QCalendarWidget QWidget {{
@@ -465,7 +482,7 @@ QFrame#badgeCard {{
 }}
 
 QLabel#statValue {{
-    font-size: 28px;
+    font-size: 24px;
     font-weight: 700;
     color: {p["text_main"]};
 }}

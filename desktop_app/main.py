@@ -26,30 +26,37 @@ def _run_smoke_test() -> int:
             out_path = Path(sys.argv[idx + 1])
 
     db = DatabaseManager()
-    ok, integrity = db.check_integrity()
-    subjects = SubjectRepository(db).list_all()
-    templates_ok = TEMPLATES_DIR.exists() and any(TEMPLATES_DIR.glob("*.csv"))
-    payload = {
-        "app": APP_NAME,
-        "version": APP_VERSION,
-        "frozen": bool(getattr(sys, "frozen", False)),
-        "db_path": str(DB_PATH),
-        "integrity_ok": ok,
-        "integrity_msg": integrity,
-        "subject_count": len(subjects),
-        "templates_bundled": templates_ok,
-        "icon_bundled": ICON_PATH.exists(),
-    }
-    text = json.dumps(payload, indent=2)
-    if out_path is not None:
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(text, encoding="utf-8")
-    else:
-        try:
-            print(text)
-        except Exception:
-            pass
-    return 0 if (ok and len(subjects) >= 4 and templates_ok) else 1
+    try:
+        from services.google_calendar_service import GoogleCalendarService
+
+        ok, integrity = db.check_integrity()
+        subjects = SubjectRepository(db).list_all()
+        templates_ok = TEMPLATES_DIR.exists() and any(TEMPLATES_DIR.glob("*.csv"))
+        gcal_ready = GoogleCalendarService(db).libraries_available()
+        payload = {
+            "app": APP_NAME,
+            "version": APP_VERSION,
+            "frozen": bool(getattr(sys, "frozen", False)),
+            "db_path": str(DB_PATH),
+            "integrity_ok": ok,
+            "integrity_msg": integrity,
+            "subject_count": len(subjects),
+            "templates_bundled": templates_ok,
+            "icon_bundled": ICON_PATH.exists(),
+            "google_calendar_ready": gcal_ready,
+        }
+        text = json.dumps(payload, indent=2)
+        if out_path is not None:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(text, encoding="utf-8")
+        else:
+            try:
+                print(text)
+            except Exception:
+                pass
+        return 0 if (ok and len(subjects) >= 4 and templates_ok and gcal_ready) else 1
+    finally:
+        db.close()
 
 
 def main() -> int:

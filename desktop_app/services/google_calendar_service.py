@@ -17,14 +17,24 @@ Security guarantees:
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import html
+import http.server
 import json
 import os
+import secrets
 import socket
+import ssl
 import time
-from datetime import date, datetime, timedelta
+import urllib.error
+import urllib.parse
+import urllib.request
+import webbrowser
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 from config import GOOGLE_CREDENTIALS_PATH, GOOGLE_TOKEN_PATH
 from database.db import DatabaseManager, utc_now_iso
@@ -81,7 +91,7 @@ def _next_date_for_weekday(day_name: str, reference: date | None = None) -> date
     return ref + timedelta(days=delta)
 
 
-def _ensure_ssl_certs() -> None:
+def _ensure_ssl_certs() -> str | None:
     """Ensure PyInstaller Windows builds always resolve TLS root certificates cleanly."""
     try:
         import certifi
@@ -89,8 +99,133 @@ def _ensure_ssl_certs() -> None:
         if ca_path and Path(ca_path).exists():
             os.environ.setdefault("SSL_CERT_FILE", ca_path)
             os.environ.setdefault("REQUESTS_CA_BUNDLE", ca_path)
+            return ca_path
     except Exception:
         pass
+    return None
+
+
+def _build_ssl_context() -> ssl.SSLContext:
+    ca_path = _ensure_ssl_certs()
+    if ca_path:
+        try:
+            return ssl.create_default_context(cafile=ca_path)
+        except Exception:
+            pass
+    return ssl.create_default_context()
+
+
+class _StdlibHttpError(Exception):
+    """HTTP error adapter exposing `.resp.status` matching googleapiclient.errors.HttpError."""
+
+    def __init__(self, status: int, body: str = "") -> None:
+        super().__init__(f"HTTP {status}: {body[:300]}")
+        self.resp = type("Resp", (), {"status": status})()
+        self.body = body
+
+
+class _StdlibExec:
+    def __init__(self, fn) -> None:
+        self._fn = fn
+
+    def execute(self) -> dict[str, Any]:
+        return self._fn()
+
+
+class _StdlibCalendarEventsResource:
+    def __init__(self, client: "_StdlibCalendarService") -> None:
+        self._client = client
+
+    def list(
+        self,
+        calendarId: str = "primary",  # noqa: N803
+        privateExtendedProperty: str | None = None,  # noqa: N803
+        showDeleted: bool = False,  # noqa: N803
+        maxResults: int = 10,  # noqa: N803
+    ) -> _StdlibExec:
+        params: dict[str, Any] = {
+            "showDeleted": "true" if showDeleted else "false",
+            "maxResults": maxResults,
+        }
+        if privateExtendedProperty:
+            params["privateExtendedProperty"] = privateExtendedProperty
+        cal_q = urllib.parse.quote(calendarId, safe="")
+        query = urlencode(params)
+        return _StdlibExec(
+            lambda: self._client._request("GET", f"/calendars/{cal_q}/events?{query}")
+        )
+
+    def insert(self, calendarId: str, body: dict[str, Any]) -> _StdlibExec:  # noqa: N803
+        cal_q = urllib.parse.quote(calendarId, safe="")
+        return _StdlibExec(lambda: self._client._request("POST", f"/calendars/{cal_q}/events", body=body))
+
+    def patch(self, calendarId: str, eventId: str, body: dict[str, Any]) -> _StdlibExec:  # noqa: N803
+        cal_q = urllib.parse.quote(calendarId, safe="")
+        ev_q = urllib.parse.quote(eventId, safe="")
+        return _StdlibExec(lambda: self._client._request("PATCH", f"/calendars/{cal_q}/events/{ev_q}", body=body))
+
+    def delete(self, calendarId: str, eventId: str) -> _StdlibExec:  # noqa: N803
+        cal_q = urllib.parse.quote(calendarId, safe="")
+        ev_q = urllib.parse.quote(eventId, safe="")
+        return _StdlibExec(lambda: self._client._request("DELETE", f"/calendars/{cal_q}/events/{ev_q}"))
+
+
+class _StdlibCalendarMetaResource:
+    def __init__(self, client: "_StdlibCalendarService", endpoint_prefix: str) -> None:
+        self._client = client
+        self._prefix = endpoint_prefix
+
+    def get(self, calendarId: str = "primary") -> _StdlibExec:  # noqa: N803
+        cal_q = urllib.parse.quote(calendarId, safe="")
+        return _StdlibExec(lambda: self._client._request("GET", f"{self._prefix}/{cal_q}"))
+
+
+class _StdlibCalendarService:
+    """Zero-dependency REST v3 client matching googleapiclient's Calendar service interface."""
+
+    BASE_URL = "https://www.googleapis.com/calendar/v3"
+
+    def __init__(self, access_token: str, opener: Any = None) -> None:
+        self._access_token = access_token
+        self._opener = opener
+
+    def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        url = f"{self.BASE_URL}{path}"
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {
+            "Authorization": f"Bearer {self._access_token}",
+            "Accept": "application/json",
+        }
+        if data is not None:
+            headers["Content-Type"] = "application/json; charset=utf-8"
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            if self._opener is not None:
+                with self._opener.open(req, timeout=20.0) as resp:
+                    raw = resp.read().decode("utf-8", errors="replace")
+                    return json.loads(raw) if raw.strip() else {}
+            ctx = _build_ssl_context()
+            with urllib.request.urlopen(req, timeout=20.0, context=ctx) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                return json.loads(raw) if raw.strip() else {}
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            raise _StdlibHttpError(int(exc.code), err_body) from exc
+        except urllib.error.URLError as exc:
+            raise ConnectionError(f"Network error contacting Google Calendar: {exc.reason}") from exc
+
+    def events(self) -> _StdlibCalendarEventsResource:
+        return _StdlibCalendarEventsResource(self)
+
+    def calendars(self) -> _StdlibCalendarMetaResource:
+        return _StdlibCalendarMetaResource(self, "/calendars")
+
+    def calendarList(self) -> _StdlibCalendarMetaResource:  # noqa: N802
+        return _StdlibCalendarMetaResource(self, "/users/me/calendarList")
 
 
 def normalize_credentials_payload(parsed: dict[str, Any]) -> tuple[dict[str, Any], list[int]]:
@@ -167,12 +302,13 @@ class GoogleCalendarService:
         self.subjects_repo = SubjectRepository(db)
         self.queue_repo = GoogleSyncQueueRepository(db)
 
-        # Optional test/runtime injection hook for Google API service resource
+        # Optional test/runtime injection hook for Google API service resource or urllib opener
         self._service_override: Any = None
+        self._http_opener: Any = None
         self._last_error: str = ""
 
-    def libraries_available(self) -> bool:
-        """Return True if google-api-python-client and google-auth-oauthlib are installed."""
+    def _sdk_available(self) -> bool:
+        """Return True if optional official Google API packages can be imported."""
         try:
             import google.auth  # noqa: F401
             import google_auth_oauthlib.flow  # noqa: F401
@@ -180,6 +316,10 @@ class GoogleCalendarService:
             return True
         except ImportError:
             return False
+
+    def libraries_available(self) -> bool:
+        """Always True: uses Google API SDK when present, or the built-in zero-dependency OAuth + REST client."""
+        return True
 
     def has_credentials_file(self) -> bool:
         return self.credentials_path.exists() and self.credentials_path.stat().st_size > 10
@@ -221,13 +361,176 @@ class GoogleCalendarService:
             "last_error": self._last_error,
         }
 
-    def connect(self, timeout_seconds: int = 180) -> dict[str, Any]:
-        """Launch Google's official Installed Application browser OAuth 2.0 flow."""
-        if not self.libraries_available():
+    def _pick_callback_port(self, preferred_ports: list[int]) -> int:
+        for candidate in preferred_ports:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                if probe.connect_ex(("127.0.0.1", candidate)) != 0:
+                    return candidate
+        return 0
+
+    def _exchange_token_stdlib(self, token_uri: str, form_data: dict[str, str]) -> dict[str, Any]:
+        encoded = urlencode(form_data).encode("utf-8")
+        req = urllib.request.Request(
+            token_uri,
+            data=encoded,
+            headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+            method="POST",
+        )
+        try:
+            if self._http_opener is not None:
+                with self._http_opener.open(req, timeout=20.0) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            ctx = _build_ssl_context()
+            with urllib.request.urlopen(req, timeout=20.0, context=ctx) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            raise GoogleCalendarError(f"Token exchange failed ({exc.code}): {err_body}", code="oauth_failed") from exc
+        except urllib.error.URLError as exc:
+            raise GoogleCalendarError(f"Network error during Google sign-in: {exc.reason}", code="offline") from exc
+
+    def _connect_stdlib(self, normalized: dict[str, Any], preferred_ports: list[int], timeout_seconds: int) -> dict[str, Any]:
+        """Zero-dependency OAuth 2.0 Installed App flow with PKCE & localhost callback."""
+        cfg = normalized["installed"]
+        client_id = str(cfg["client_id"])
+        client_secret = str(cfg.get("client_secret") or "")
+        auth_uri = str(cfg.get("auth_uri") or "https://accounts.google.com/o/oauth2/auth")
+        token_uri = str(cfg.get("token_uri") or "https://oauth2.googleapis.com/token")
+
+        chosen_port = self._pick_callback_port(preferred_ports)
+        bind_host = "localhost" if preferred_ports else "127.0.0.1"
+        state = secrets.token_urlsafe(24)
+        code_verifier = secrets.token_urlsafe(64)
+        code_challenge = (
+            base64.urlsafe_b64encode(hashlib.sha256(code_verifier.encode("ascii")).digest())
+            .rstrip(b"=")
+            .decode("ascii")
+        )
+
+        auth_result: dict[str, str] = {}
+
+        class _OAuthCallbackHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                parsed = urlparse(self.path)
+                if parsed.path not in ("/", "/oauth2callback", "/callback"):
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                qs = parse_qs(parsed.query)
+                if "error" in qs:
+                    auth_result["error"] = str(qs["error"][0])
+                if "code" in qs:
+                    auth_result["code"] = str(qs["code"][0])
+                if "state" in qs:
+                    auth_result["state"] = str(qs["state"][0])
+
+                ok = "code" in auth_result and auth_result.get("state") == state
+                msg_title = "Google Calendar Connected!" if ok else "Google Sign-In Issue"
+                msg_body = (
+                    "You may close this browser tab and return to A/L Study Manager."
+                    if ok
+                    else html.escape(auth_result.get("error") or "Authorization could not be completed.")
+                )
+                page = (
+                    "<!doctype html><html><head><meta charset='utf-8'><title>A/L Study Manager</title>"
+                    "<style>body{font-family:Segoe UI,system-ui,sans-serif;background:#09090B;color:#FAFAFA;"
+                    "display:flex;align-items:center;justify-content:center;height:100vh;margin:0;}"
+                    ".card{background:#111116;border:1px solid #27272A;border-radius:16px;padding:28px 34px;"
+                    "max-width:440px;text-align:center;}h2{margin:0 0 8px;color:#60A5FA;}p{margin:0;color:#A1A1AA;}</style>"
+                    f"</head><body><div class='card'><h2>{msg_title}</h2><p>{msg_body}</p></div></body></html>"
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(page)))
+                self.end_headers()
+                self.wfile.write(page)
+
+            def log_message(self, _format: str, *_args: object) -> None:
+                return
+
+        server = http.server.HTTPServer((bind_host, chosen_port), _OAuthCallbackHandler)
+        server.timeout = 1.0
+        actual_port = int(server.server_address[1])
+
+        # Match exact redirect_uri from web credentials if configured without trailing slash
+        raw_redirects = [str(u).strip() for u in (cfg.get("redirect_uris") or [])]
+        candidate_no_slash = f"http://{bind_host}:{actual_port}"
+        candidate_slash = f"http://{bind_host}:{actual_port}/"
+        if candidate_no_slash in raw_redirects and candidate_slash not in raw_redirects:
+            redirect_uri = candidate_no_slash
+        else:
+            redirect_uri = candidate_slash
+
+        auth_params = {
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "scope": " ".join(GOOGLE_CALENDAR_SCOPES),
+            "access_type": "offline",
+            "prompt": "select_account consent",
+            "state": state,
+            "code_challenge": code_challenge,
+            "code_challenge_method": "S256",
+        }
+        full_auth_url = f"{auth_uri}?{urlencode(auth_params)}"
+
+        try:
+            webbrowser.open(full_auth_url)
+            deadline = time.monotonic() + max(10, int(timeout_seconds))
+            while time.monotonic() < deadline and "code" not in auth_result and "error" not in auth_result:
+                server.handle_request()
+        finally:
+            try:
+                server.server_close()
+            except Exception:
+                pass
+
+        if "error" in auth_result:
+            raise GoogleCalendarError(f"Google sign-in declined: {auth_result['error']}", code="oauth_failed")
+        if "code" not in auth_result:
             raise GoogleCalendarError(
-                "Google API libraries are not installed. Run: pip install -r requirements.txt",
-                code="missing_libraries",
+                "Sign-in timed out before Google redirected back. Please try connecting again.",
+                code="oauth_failed",
             )
+        if auth_result.get("state") != state:
+            raise GoogleCalendarError("OAuth state mismatch. Please retry connecting.", code="oauth_failed")
+
+        exchange_form = {
+            "code": auth_result["code"],
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "grant_type": "authorization_code",
+            "code_verifier": code_verifier,
+        }
+        if client_secret:
+            exchange_form["client_secret"] = client_secret
+
+        tok = self._exchange_token_stdlib(token_uri, exchange_form)
+        access_token = str(tok.get("access_token") or "")
+        if not access_token:
+            raise GoogleCalendarError("Google did not return an access token.", code="oauth_failed")
+
+        expires_in = int(tok.get("expires_in", 3600) or 3600)
+        expiry_dt = datetime.now(timezone.utc) + timedelta(seconds=max(60, expires_in - 30))
+        saved_payload = {
+            "token": access_token,
+            "refresh_token": str(tok.get("refresh_token") or ""),
+            "token_uri": token_uri,
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "scopes": GOOGLE_CALENDAR_SCOPES,
+            "expiry": expiry_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        self.token_path.parent.mkdir(parents=True, exist_ok=True)
+        self.token_path.write_text(json.dumps(saved_payload, indent=2), encoding="utf-8")
+        return saved_payload
+
+    def connect(self, timeout_seconds: int = 180) -> dict[str, Any]:
+        """Launch Google's Installed Application browser OAuth 2.0 flow (SDK or built-in stdlib fallback)."""
         if not self.has_credentials_file():
             raise GoogleCalendarError(
                 f"Google OAuth credentials.json not found.\n"
@@ -245,47 +548,54 @@ class GoogleCalendarService:
             self._last_error = str(exc)
             raise GoogleCalendarError(f"Could not read credentials.json: {exc}", code="invalid_credentials") from exc
 
-        from google_auth_oauthlib.flow import InstalledAppFlow
+        service: Any = None
+        if self._sdk_available():
+            try:
+                from google_auth_oauthlib.flow import InstalledAppFlow
 
-        # Pick explicit localhost port if declared in 'web' redirect_uris, else dynamic free port 0
-        chosen_port = 0
-        for candidate in preferred_ports:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-                if probe.connect_ex(("127.0.0.1", candidate)) != 0:
-                    chosen_port = candidate
-                    break
-
-        try:
-            flow = InstalledAppFlow.from_client_config(normalized, GOOGLE_CALENDAR_SCOPES)
-            creds = flow.run_local_server(
-                host="localhost",
-                port=chosen_port,
-                prompt="select_account consent",
-                access_type="offline",
-                open_browser=True,
-                timeout_seconds=timeout_seconds,
-                success_message="Google Calendar connected! You may close this browser tab and return to A/L Study Manager.",
-            )
-        except Exception as exc:
-            self._last_error = str(exc)
-            hint = ""
-            low = str(exc).lower()
-            if "redirect_uri_mismatch" in low:
-                hint = (
-                    "\n\nTip: Create a 'Desktop app' OAuth Client ID in Google Cloud Console "
-                    "(desktop clients allow any localhost callback port automatically)."
+                chosen_port = self._pick_callback_port(preferred_ports)
+                flow = InstalledAppFlow.from_client_config(normalized, GOOGLE_CALENDAR_SCOPES)
+                creds = flow.run_local_server(
+                    host="localhost",
+                    port=chosen_port,
+                    prompt="select_account consent",
+                    access_type="offline",
+                    open_browser=True,
+                    timeout_seconds=timeout_seconds,
+                    success_message="Google Calendar connected! You may close this browser tab and return to A/L Study Manager.",
                 )
-            elif "timeout" in low:
-                hint = "\n\nSign-in timed out before Google redirected back. Please try connecting again."
-            raise GoogleCalendarError(
-                f"Google sign-in failed or was cancelled: {exc}{hint}",
-                code="oauth_failed",
-            ) from exc
+                self.token_path.parent.mkdir(parents=True, exist_ok=True)
+                self.token_path.write_text(creds.to_json(), encoding="utf-8")
+                service = self._build_service(creds)
+            except ImportError:
+                service = None
+            except Exception as exc:
+                self._last_error = str(exc)
+                hint = ""
+                low = str(exc).lower()
+                if "redirect_uri_mismatch" in low:
+                    hint = (
+                        "\n\nTip: Create a 'Desktop app' OAuth Client ID in Google Cloud Console "
+                        "(desktop clients allow any localhost callback port automatically)."
+                    )
+                elif "timeout" in low:
+                    hint = "\n\nSign-in timed out before Google redirected back. Please try connecting again."
+                raise GoogleCalendarError(
+                    f"Google sign-in failed or was cancelled: {exc}{hint}",
+                    code="oauth_failed",
+                ) from exc
 
-        self.token_path.parent.mkdir(parents=True, exist_ok=True)
-        self.token_path.write_text(creds.to_json(), encoding="utf-8")
+        if service is None:
+            try:
+                tok_payload = self._connect_stdlib(normalized, preferred_ports, timeout_seconds)
+                service = _StdlibCalendarService(tok_payload["token"], opener=self._http_opener)
+            except GoogleCalendarError as exc:
+                self._last_error = str(exc)
+                raise
+            except Exception as exc:
+                self._last_error = str(exc)
+                raise GoogleCalendarError(f"Google sign-in failed or was cancelled: {exc}", code="oauth_failed") from exc
 
-        service = self._build_service(creds)
         email = self._fetch_account_email(service)
         self.settings_repo.set("google_connected_email", email)
         self._last_error = ""
@@ -302,41 +612,111 @@ class GoogleCalendarService:
         self.settings_repo.set("google_connected_email", "")
         self._last_error = ""
 
+    def _get_stdlib_service(self) -> _StdlibCalendarService:
+        try:
+            tok = json.loads(self.token_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise GoogleCalendarError(
+                "Stored Google authorization token is unreadable. Please reconnect in Settings.",
+                code="token_expired",
+                needs_reauth=True,
+            ) from exc
+
+        access_token = str(tok.get("token") or "")
+        refresh_token = str(tok.get("refresh_token") or "")
+        expiry_str = str(tok.get("expiry") or "")
+        expired = False
+        if expiry_str:
+            try:
+                exp_dt = datetime.fromisoformat(expiry_str.replace("Z", "+00:00"))
+                if exp_dt.tzinfo is None:
+                    exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+                expired = datetime.now(timezone.utc) >= exp_dt
+            except Exception:
+                expired = False
+
+        if not access_token or expired:
+            if not refresh_token:
+                raise GoogleCalendarError(
+                    "Google authorization has expired. Please reconnect your Google Account in Settings.",
+                    code="token_expired",
+                    needs_reauth=True,
+                )
+            refresh_form = {
+                "client_id": str(tok.get("client_id") or ""),
+                "refresh_token": refresh_token,
+                "grant_type": "refresh_token",
+            }
+            if tok.get("client_secret"):
+                refresh_form["client_secret"] = str(tok["client_secret"])
+            try:
+                refreshed = self._exchange_token_stdlib(
+                    str(tok.get("token_uri") or "https://oauth2.googleapis.com/token"),
+                    refresh_form,
+                )
+            except GoogleCalendarError as exc:
+                if exc.code == "offline":
+                    raise
+                raise GoogleCalendarError(
+                    "Google access was revoked or expired. Please reconnect your Google Account in Settings.",
+                    code="token_revoked",
+                    needs_reauth=True,
+                ) from exc
+
+            new_tok = str(refreshed.get("access_token") or "")
+            if not new_tok:
+                raise GoogleCalendarError(
+                    "Google access expired. Please reconnect your Google Account in Settings.",
+                    code="token_revoked",
+                    needs_reauth=True,
+                )
+            access_token = new_tok
+            expires_in = int(refreshed.get("expires_in", 3600) or 3600)
+            tok["token"] = access_token
+            tok["expiry"] = (datetime.now(timezone.utc) + timedelta(seconds=max(60, expires_in - 30))).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
+            self.token_path.write_text(json.dumps(tok, indent=2), encoding="utf-8")
+
+        return _StdlibCalendarService(access_token, opener=self._http_opener)
+
     def _get_service(self) -> Any:
         if self._service_override is not None:
             return self._service_override
-        if not self.libraries_available():
-            raise GoogleCalendarError("Google API libraries are not installed.", code="missing_libraries")
         if not self.token_path.exists():
             raise GoogleCalendarError("Google Calendar is not connected.", code="not_connected", needs_reauth=True)
 
         _ensure_ssl_certs()
-        from google.auth.exceptions import RefreshError
-        from google.auth.transport.requests import Request
-        from google.oauth2.credentials import Credentials
+        if self._sdk_available():
+            try:
+                from google.auth.exceptions import RefreshError
+                from google.auth.transport.requests import Request
+                from google.oauth2.credentials import Credentials
 
-        try:
-            # Load authorized user without enforcing mismatched legacy scopes so older tokens still refresh smoothly
-            creds = Credentials.from_authorized_user_file(str(self.token_path))
-            if not creds.valid:
-                if creds.expired and creds.refresh_token:
-                    creds.refresh(Request())
-                    self.token_path.write_text(creds.to_json(), encoding="utf-8")
-                else:
+                try:
+                    creds = Credentials.from_authorized_user_file(str(self.token_path))
+                    if not creds.valid:
+                        if creds.expired and creds.refresh_token:
+                            creds.refresh(Request())
+                            self.token_path.write_text(creds.to_json(), encoding="utf-8")
+                        else:
+                            raise GoogleCalendarError(
+                                "Google authorization has expired. Please reconnect your Google Account in Settings.",
+                                code="token_expired",
+                                needs_reauth=True,
+                            )
+                except RefreshError as exc:
+                    self._last_error = str(exc)
                     raise GoogleCalendarError(
-                        "Google authorization has expired. Please reconnect your Google Account in Settings.",
-                        code="token_expired",
+                        "Google access was revoked or expired. Please reconnect your Google Account in Settings.",
+                        code="token_revoked",
                         needs_reauth=True,
-                    )
-        except RefreshError as exc:
-            self._last_error = str(exc)
-            raise GoogleCalendarError(
-                "Google access was revoked or expired. Please reconnect your Google Account in Settings.",
-                code="token_revoked",
-                needs_reauth=True,
-            ) from exc
+                    ) from exc
+                return self._build_service(creds)
+            except ImportError:
+                pass
 
-        return self._build_service(creds)
+        return self._get_stdlib_service()
 
     def _build_service(self, creds: Any) -> Any:
         _ensure_ssl_certs()

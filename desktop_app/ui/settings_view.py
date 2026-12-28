@@ -375,12 +375,16 @@ class SettingsView(QWidget):
             self.sync_gcal_btn.setEnabled(True)
         else:
             self.gcal_badge.setText(self.translator.t("google_not_connected"))
-            detail = (
-                f"Pending offline queue: {gs['pending_count']} change(s). "
-                "Connect your personal Google Account to sync events and receive phone reminders."
-            )
-            if not gs["libraries_installed"]:
-                detail += " (Install packages: pip install -r requirements.txt)"
+            if gs["has_credentials"]:
+                detail = (
+                    f"Credentials JSON loaded · Pending queue: {gs['pending_count']} change(s). "
+                    "Click Connect Google Account to sign in via your browser."
+                )
+            else:
+                detail = (
+                    f"Pending offline queue: {gs['pending_count']} change(s). "
+                    "Select your Google OAuth JSON file below, then click Connect Google Account."
+                )
             if gs["last_error"]:
                 detail += f"\nLast notice: {gs['last_error']}"
             self.gcal_status_lbl.setText(detail)

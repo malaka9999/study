@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
 from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -40,8 +41,8 @@ _YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
 _QUALITY_LABELS: list[tuple[str, str]] = [
     ("Auto", "default"),
-    ("240p (Data Saver)", "small"),
-    ("360p (Data Saver)", "medium"),
+    ("240p (Save)", "small"),
+    ("360p (Save)", "medium"),
     ("480p", "large"),
     ("720p HD", "hd720"),
 ]
@@ -81,11 +82,7 @@ def extract_youtube_video_id(url: str) -> str | None:
 
 
 def build_youtube_focus_injection_script() -> str:
-    """JavaScript/CSS injected into https://www.youtube.com/watch?v=... for distraction-free Mobile Data Pack playback.
-
-    Keeps traffic directly on www.youtube.com + googlevideo.com (compatible with Dialog/Mobitel/Hutch/Airtel YouTube packs)
-    while stripping recommended videos, comments, sidebar, header search, autoplay, and endscreen overlays.
-    """
+    """Lightweight CSS + MutationObserver injected into youtube.com/watch for smooth Mobile Data Pack focus playback."""
     return r"""
 (function() {
   if (window.__alFocusInjected) return;
@@ -159,9 +156,9 @@ def build_youtube_focus_injection_script() -> str:
     if (!document.getElementById("al-end-shield") && document.body) {
       var shield = document.createElement("div");
       shield.id = "al-end-shield";
-      shield.innerHTML = '<div style="font-size:18px;font-weight:700;">Recording Finished — Great Focus!</div>'
-        + '<div style="font-size:13px;color:#A1A1AA;">Suggested videos are hidden to protect your study focus.</div>'
-        + '<button id="al-replay-btn" type="button">Watch Recording Again</button>';
+      shield.innerHTML = '<div style="font-size:18px;font-weight:700;">Recording Finished</div>'
+        + '<div style="font-size:13px;color:#A1A1AA;">Suggested videos hidden for distraction-free focus.</div>'
+        + '<button id="al-replay-btn" type="button">Watch Again</button>';
       document.body.appendChild(shield);
       var btn = document.getElementById("al-replay-btn");
       if (btn) {
@@ -237,21 +234,28 @@ def build_youtube_focus_injection_script() -> str:
     }
   };
 
-  setInterval(function() {
+  function tick() {
     ensureStyleAndShield();
     disableAutoplayAndAttach();
-  }, 500);
+  }
+
+  tick();
+  if (document.documentElement) {
+    var obs = new MutationObserver(function() { tick(); });
+    obs.observe(document.documentElement, { childList: true, subtree: true });
+  }
+  setInterval(tick, 2500);
 })();
 """
 
 
 def build_focus_player_html(video_id: str, title: str = "", dark: bool = True) -> str:
-    """Build a distraction-free single-video HTML player with 2x speed, skip controls, Data Saver quality, and endshield."""
+    """Build a clean, distraction-free single-video HTML player with 2x speed, skips, Data Saver quality, and endshield."""
     safe_vid = re.sub(r"[^A-Za-z0-9_-]", "", video_id or "")[:11]
-    safe_title = html.escape(title or "Class Recording Focus Player")
+    safe_title = html.escape(title or "Class Recording")
     bg = "#000000" if dark else "#0B0F19"
-    bar_bg = "#0B0B0E" if dark else "#111827"
-    border = "#27272A" if dark else "#1F2937"
+    bar_bg = "#09090B"
+    border = "#27272A"
     accent = "#2563EB"
     text = "#FAFAFA"
     muted = "#A1A1AA"
@@ -261,7 +265,7 @@ def build_focus_player_html(video_id: str, title: str = "", dark: bool = True) -
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>{safe_title} — Focus Player</title>
+<title>{safe_title}</title>
 <style>
   * {{ box-sizing: border-box; }}
   html, body {{
@@ -270,19 +274,6 @@ def build_focus_player_html(video_id: str, title: str = "", dark: bool = True) -
     font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
     overflow: hidden;
     display: flex; flex-direction: column;
-  }}
-  .topbar {{
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 8px 14px; background: {bar_bg}; border-bottom: 1px solid {border};
-    gap: 10px;
-  }}
-  .title {{
-    font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }}
-  .badge {{
-    font-size: 11px; font-weight: 700; padding: 3px 10px; border-radius: 999px;
-    background: rgba(37,99,235,0.18); color: #60A5FA; border: 1px solid rgba(37,99,235,0.4);
-    white-space: nowrap;
   }}
   .stage {{
     position: relative; flex: 1; background: #000000; width: 100%; min-height: 200px;
@@ -297,100 +288,32 @@ def build_focus_player_html(video_id: str, title: str = "", dark: bool = True) -
     text-align: center; padding: 24px;
   }}
   .end-shield.visible {{ display: flex; }}
-  .controls {{
-    background: {bar_bg}; border-top: 1px solid {border};
-    padding: 10px 14px; display: flex; flex-direction: column; gap: 8px;
+  button {{
+    background: #18181B; color: {text}; border: 1px solid {border};
+    border-radius: 8px; padding: 8px 14px; font-size: 13px; font-weight: 600; cursor: pointer;
   }}
-  .seek-row {{
-    display: flex; align-items: center; gap: 10px; font-size: 12px; color: {muted};
-    font-variant-numeric: tabular-nums;
-  }}
-  input[type="range"] {{
-    flex: 1; accent-color: {accent}; cursor: pointer; height: 6px;
-  }}
-  .btn-row {{
-    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
-  }}
-  .group {{ display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }}
-  button, select {{
-    background: #18181B; color: {text}; border: 1px solid #27272A;
-    border-radius: 8px; padding: 6px 11px; font-size: 12px; font-weight: 600;
-    cursor: pointer;
-  }}
-  button:hover {{ background: #27272A; border-color: {accent}; }}
   button.primary {{ background: {accent}; border-color: {accent}; color: #FFFFFF; }}
-  button.active-speed {{ background: {accent}; border-color: {accent}; color: #FFFFFF; }}
 </style>
 </head>
 <body>
-  <div class="topbar">
-    <div class="title">{safe_title}</div>
-    <span class="badge">YouTube Data Pack Ready · Zero Suggestions</span>
-  </div>
   <div class="stage" id="player-stage">
     <div id="yt-frame"></div>
     <div class="end-shield" id="end-shield">
-      <div style="font-size:18px;font-weight:700;">Recording Completed</div>
-      <div style="font-size:13px;color:{muted};">Suggested videos are blocked to keep your study session distraction-free.</div>
-      <button class="primary" onclick="replayVideo()">Replay This Video</button>
-    </div>
-  </div>
-  <div class="controls">
-    <div class="seek-row">
-      <span id="cur-time">00:00</span>
-      <input id="seek-bar" type="range" min="0" max="100" value="0" step="1" />
-      <span id="dur-time">00:00</span>
-    </div>
-    <div class="btn-row">
-      <div class="group">
-        <button class="primary" id="play-btn" onclick="togglePlay()">Play / Pause</button>
-        <button onclick="skipBy(-30)">-30s</button>
-        <button onclick="skipBy(-10)">-10s</button>
-        <button onclick="skipBy(10)">+10s</button>
-        <button onclick="skipBy(30)">+30s</button>
-      </div>
-      <div class="group">
-        <span style="font-size:12px;color:{muted};margin-right:2px;">Speed:</span>
-        <button class="speed-btn" data-rate="0.75" onclick="setSpeed(0.75)">0.75x</button>
-        <button class="speed-btn active-speed" data-rate="1" onclick="setSpeed(1)">1x</button>
-        <button class="speed-btn" data-rate="1.25" onclick="setSpeed(1.25)">1.25x</button>
-        <button class="speed-btn" data-rate="1.5" onclick="setSpeed(1.5)">1.5x</button>
-        <button class="speed-btn" data-rate="1.75" onclick="setSpeed(1.75)">1.75x</button>
-        <button class="speed-btn" data-rate="2" onclick="setSpeed(2)">2x</button>
-        <select id="quality-sel" onchange="setQuality(this.value)" title="Mobile Data Saver Quality">
-          <option value="default">Auto Quality</option>
-          <option value="small">240p (Data Saver)</option>
-          <option value="medium">360p (Data Saver)</option>
-          <option value="large">480p</option>
-          <option value="hd720">720p HD</option>
-        </select>
-        <button onclick="toggleFullscreen()">Fullscreen</button>
-      </div>
+      <div style="font-size:18px;font-weight:700;">Recording Finished</div>
+      <div style="font-size:13px;color:{muted};">Suggested videos hidden to keep your focus.</div>
+      <button class="primary" onclick="replayVideo()">Watch Again</button>
     </div>
   </div>
 
 <script>
   var ytPlayer = null;
-  var durationSec = 0;
-  var isDragging = false;
-  var currentRate = 1;
-
-  function fmtTime(sec) {{
-    sec = Math.max(0, Math.floor(sec || 0));
-    var h = Math.floor(sec / 3600);
-    var m = Math.floor((sec % 3600) / 60);
-    var s = sec % 60;
-    var mm = (m < 10 ? "0" : "") + m;
-    var ss = (s < 10 ? "0" : "") + s;
-    return h > 0 ? (h + ":" + mm + ":" + ss) : (mm + ":" + ss);
-  }}
 
   function onYouTubeIframeAPIReady() {{
     ytPlayer = new YT.Player("yt-frame", {{
       host: "https://www.youtube.com",
       videoId: "{safe_vid}",
       playerVars: {{
-        autoplay: 0,
+        autoplay: 1,
         controls: 1,
         rel: 0,
         modestbranding: 1,
@@ -400,24 +323,10 @@ def build_focus_player_html(video_id: str, title: str = "", dark: bool = True) -
         origin: window.location.origin
       }},
       events: {{
-        onReady: function() {{
-          durationSec = ytPlayer.getDuration() || 0;
-          document.getElementById("seek-bar").max = Math.max(1, Math.floor(durationSec));
-          document.getElementById("dur-time").textContent = fmtTime(durationSec);
-        }},
         onStateChange: function(ev) {{
           var shield = document.getElementById("end-shield");
-          if (ev.data === YT.PlayerState.ENDED) {{
-            shield.classList.add("visible");
-          }} else if (ev.data === YT.PlayerState.PLAYING) {{
-            shield.classList.remove("visible");
-            durationSec = ytPlayer.getDuration() || durationSec;
-            document.getElementById("seek-bar").max = Math.max(1, Math.floor(durationSec));
-            document.getElementById("dur-time").textContent = fmtTime(durationSec);
-            document.getElementById("play-btn").textContent = "Pause";
-          }} else if (ev.data === YT.PlayerState.PAUSED) {{
-            document.getElementById("play-btn").textContent = "Play";
-          }}
+          if (ev.data === YT.PlayerState.ENDED) shield.classList.add("visible");
+          else if (ev.data === YT.PlayerState.PLAYING) shield.classList.remove("visible");
         }}
       }}
     }});
@@ -425,8 +334,7 @@ def build_focus_player_html(video_id: str, title: str = "", dark: bool = True) -
 
   window.togglePlay = function() {{
     if (!ytPlayer || !ytPlayer.getPlayerState) return;
-    var st = ytPlayer.getPlayerState();
-    if (st === YT.PlayerState.PLAYING) ytPlayer.pauseVideo();
+    if (ytPlayer.getPlayerState() === YT.PlayerState.PLAYING) ytPlayer.pauseVideo();
     else {{
       document.getElementById("end-shield").classList.remove("visible");
       ytPlayer.playVideo();
@@ -436,36 +344,23 @@ def build_focus_player_html(video_id: str, title: str = "", dark: bool = True) -
   window.skipBy = function(delta) {{
     if (!ytPlayer || !ytPlayer.getCurrentTime) return;
     var cur = ytPlayer.getCurrentTime() || 0;
-    var total = ytPlayer.getDuration() || durationSec || 0;
-    var target = Math.max(0, Math.min(total > 0 ? total - 1 : cur + delta, cur + delta));
+    var total = ytPlayer.getDuration() || 0;
+    var target = Math.max(0, total > 0 ? Math.min(total - 1, cur + delta) : cur + delta);
     document.getElementById("end-shield").classList.remove("visible");
     ytPlayer.seekTo(target, true);
   }};
 
   window.setSpeed = function(rate) {{
-    currentRate = rate;
-    if (ytPlayer && ytPlayer.setPlaybackRate) {{
-      ytPlayer.setPlaybackRate(rate);
-    }}
-    var btns = document.querySelectorAll(".speed-btn");
-    btns.forEach(function(b) {{
-      if (parseFloat(b.getAttribute("data-rate")) === rate) b.classList.add("active-speed");
-      else b.classList.remove("active-speed");
-    }});
+    if (ytPlayer && ytPlayer.setPlaybackRate) ytPlayer.setPlaybackRate(rate);
   }};
 
   window.setQuality = function(q) {{
-    if (ytPlayer && ytPlayer.setPlaybackQuality) {{
-      ytPlayer.setPlaybackQuality(q);
-    }}
+    if (ytPlayer && ytPlayer.setPlaybackQuality) ytPlayer.setPlaybackQuality(q);
   }};
 
   window.replayVideo = function() {{
     document.getElementById("end-shield").classList.remove("visible");
-    if (ytPlayer) {{
-      ytPlayer.seekTo(0, true);
-      ytPlayer.playVideo();
-    }}
+    if (ytPlayer) {{ ytPlayer.seekTo(0, true); ytPlayer.playVideo(); }}
   }};
 
   window.toggleFullscreen = function() {{
@@ -476,31 +371,6 @@ def build_focus_player_html(video_id: str, title: str = "", dark: bool = True) -
       document.exitFullscreen();
     }}
   }};
-
-  var seekBar = document.getElementById("seek-bar");
-  seekBar.addEventListener("input", function() {{
-    isDragging = true;
-    document.getElementById("cur-time").textContent = fmtTime(parseFloat(seekBar.value));
-  }});
-  seekBar.addEventListener("change", function() {{
-    isDragging = false;
-    if (ytPlayer && ytPlayer.seekTo) {{
-      ytPlayer.seekTo(parseFloat(seekBar.value), true);
-    }}
-  }});
-
-  setInterval(function() {{
-    if (!ytPlayer || !ytPlayer.getCurrentTime || isDragging) return;
-    var cur = ytPlayer.getCurrentTime() || 0;
-    var total = ytPlayer.getDuration() || durationSec;
-    if (total > 0) {{
-      durationSec = total;
-      seekBar.max = Math.floor(total);
-      document.getElementById("dur-time").textContent = fmtTime(total);
-    }}
-    seekBar.value = Math.floor(cur);
-    document.getElementById("cur-time").textContent = fmtTime(cur);
-  }}, 500);
 
   var tag = document.createElement("script");
   tag.src = "https://www.youtube.com/iframe_api";
@@ -531,7 +401,7 @@ class LocalYouTubePlayerServer:
                     return
                 qs = parse_qs(parsed.query)
                 vid = (qs.get("v") or [""])[0]
-                title = (qs.get("title") or ["Class Recording Focus Player"])[0]
+                title = (qs.get("title") or ["Class Recording"])[0]
                 dark = (qs.get("dark") or ["1"])[0] == "1"
                 body = build_focus_player_html(vid, title=title, dark=dark).encode("utf-8")
                 self.send_response(200)
@@ -592,99 +462,126 @@ def _launch_app_mode_browser(url: str) -> None:
     webbrowser.open(url)
 
 
+class _FullscreenStageWindow(QWidget):
+    """Dedicated frameless fullscreen host window for crisp, tear-free video playback with Esc/F support."""
+
+    exit_requested = Signal()
+
+    def __init__(self) -> None:
+        super().__init__(None, Qt.WindowType.Window)
+        self.setWindowTitle("A/L Study Manager — Focus Player")
+        self.setStyleSheet("background-color: #000000;")
+        self.layout_box = QVBoxLayout(self)
+        self.layout_box.setContentsMargins(0, 0, 0, 0)
+        self.layout_box.setSpacing(0)
+
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self.exit_requested.emit)
+        QShortcut(QKeySequence("F"), self, self.exit_requested.emit)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_F):
+            self.exit_requested.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def closeEvent(self, event) -> None:
+        self.exit_requested.emit()
+        event.accept()
+
+
 class YouTubePlayerWidget(QWidget):
-    """In-app YouTube Focus Player widget supporting Sri Lankan YouTube Mobile Data Packages, 2x speed, and skip controls."""
+    """Simple, smooth Distraction-Free Class Player with Data Pack support, 2x speed, skips, and true fullscreen."""
 
     url_loaded = Signal(str)
+    playback_closed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._server = LocalYouTubePlayerServer()
         self._current_video_id: str | None = None
-        self._current_title: str = "Class Recording Focus Player"
+        self._current_title: str = "Class Recording"
         self._theme: str = "light"
-        self._playback_mode: str = "direct"  # "direct" (www.youtube.com Data Pack) | "embed" (Local iframe player)
+        self._playback_mode: str = "direct"  # "direct" (www.youtube.com Data Pack) | "embed"
         self._web_view = None
         self._speed_buttons: dict[float, QPushButton] = {}
         self._active_speed: float = 1.0
+        self._is_fullscreen: bool = False
+        self._fs_window: _FullscreenStageWindow | None = None
         self._build_ui()
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(10)
+        outer.setSpacing(8)
 
-        card = QFrame()
-        card.setObjectName("card")
-        cl = QVBoxLayout(card)
-        cl.setContentsMargins(18, 16, 18, 16)
-        cl.setSpacing(10)
+        self.card = QFrame()
+        self.card.setObjectName("card")
+        self._card_layout = QVBoxLayout(self.card)
+        self._card_layout.setContentsMargins(16, 14, 16, 14)
+        self._card_layout.setSpacing(10)
 
+        # Clean compact header
         hdr = QHBoxLayout()
-        title_col = QVBoxLayout()
-        title_col.setSpacing(2)
-        self.hdr_title = QLabel("Distraction-Free Class Recording Player")
+        hdr.setSpacing(10)
+        self.hdr_title = QLabel("Class Recording Player")
         self.hdr_title.setObjectName("sectionTitle")
-        self.hdr_sub = QLabel(
-            "Plays only the chosen YouTube class video (zero suggested videos, 2x speed, skip controls). "
-            "Direct youtube.com mode is enabled for Dialog / Mobitel / Hutch / Airtel YouTube Data Packages."
-        )
+        self.hdr_sub = QLabel("Focus lock (zero suggestions) · YouTube Data Pack ready")
         self.hdr_sub.setObjectName("mutedText")
-        self.hdr_sub.setWordWrap(True)
-        title_col.addWidget(self.hdr_title)
-        title_col.addWidget(self.hdr_sub)
-        hdr.addLayout(title_col, 1)
+        hdr.addWidget(self.hdr_title)
+        hdr.addWidget(self.hdr_sub, 1)
 
-        self.mode_badge = QLabel("YouTube Data Pack Ready")
-        self.mode_badge.setObjectName("statusBadge")
-        hdr.addWidget(self.mode_badge)
-        cl.addLayout(hdr)
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem("Direct (Data Pack)", "direct")
+        self.mode_combo.addItem("Clean Embed", "embed")
+        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
+        hdr.addWidget(self.mode_combo)
+        self._card_layout.addLayout(hdr)
 
+        # Clean 1-row URL input bar
         bar = QHBoxLayout()
         bar.setSpacing(8)
         self.url_input = QLineEdit()
-        self.url_input.setPlaceholderText("Paste YouTube link (https://youtube.com/watch?v=... or https://youtu.be/...)")
+        self.url_input.setPlaceholderText("Paste YouTube video link (youtube.com/watch?v=... or youtu.be/...)")
         self.url_input.returnPressed.connect(self.load_from_input)
 
-        self.mode_combo = QComboBox()
-        self.mode_combo.addItem("YouTube Data Pack Mode (Direct youtube.com)", "direct")
-        self.mode_combo.addItem("Isolated Embed Player", "embed")
-        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
-
-        self.play_btn = QPushButton("Play Video")
+        self.play_btn = QPushButton("Play")
         self.play_btn.setObjectName("primaryButton")
         self.play_btn.clicked.connect(self.load_from_input)
 
-        self.popout_btn = QPushButton("Open Direct (m.youtube.com)")
+        self.popout_btn = QPushButton("Browser Window")
         self.popout_btn.setObjectName("secondaryButton")
+        self.popout_btn.setToolTip("Open on m.youtube.com in a minimal standalone window")
         self.popout_btn.clicked.connect(self._open_popout)
 
-        self.clear_btn = QPushButton("Close Video")
+        self.clear_btn = QPushButton("Close")
         self.clear_btn.setObjectName("secondaryButton")
         self.clear_btn.clicked.connect(self.clear_video)
 
         bar.addWidget(self.url_input, 1)
-        bar.addWidget(self.mode_combo)
         bar.addWidget(self.play_btn)
         bar.addWidget(self.popout_btn)
         bar.addWidget(self.clear_btn)
-        cl.addLayout(bar)
+        self._card_layout.addLayout(bar)
 
-        # Native embedded QtWebEngine stage OR standalone focus window info
+        # Theater stage containing WebEngineView + single sleek dark transport bar
         self.stage = QFrame()
-        self.stage.setObjectName("softCard")
+        self.stage.setStyleSheet(
+            "QFrame { background-color: #000000; border-radius: 14px; border: 1px solid #27272A; }"
+        )
         self.stage_layout = QVBoxLayout(self.stage)
         self.stage_layout.setContentsMargins(0, 0, 0, 0)
-        self.stage_layout.setSpacing(6)
+        self.stage_layout.setSpacing(0)
         self.stage.setVisible(False)
 
         if WEBENGINE_AVAILABLE and QWebEngineView is not None:
             self._web_view = QWebEngineView()
-            self._web_view.setMinimumHeight(460)
+            self._web_view.setMinimumHeight(440)
             if QWebEngineSettings is not None:
                 settings = self._web_view.settings()
                 settings.setAttribute(QWebEngineSettings.WebAttribute.FullScreenSupportEnabled, True)
                 settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
+                settings.setAttribute(QWebEngineSettings.WebAttribute.PlaybackRequiresUserGesture, False)
             if QWebEngineScript is not None:
                 script = QWebEngineScript()
                 script.setName("ALFocusYouTubeScript")
@@ -693,12 +590,21 @@ class YouTubePlayerWidget(QWidget):
                 script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
                 script.setRunsOnSubFrames(False)
                 self._web_view.page().scripts().insert(script)
+
+            # Hook QtWebEngine HTML5 fullscreen signals directly into native Qt fullscreen!
+            self._web_view.page().fullScreenRequested.connect(self._on_web_fullscreen_requested)
             self._web_view.loadFinished.connect(self._on_page_loaded)
             self.stage_layout.addWidget(self._web_view, 1)
 
-            # Native Qt Focus Transport Bar (-30s, -10s, Play/Pause, +10s, +30s, 0.75x-2x Speed, Data Saver Quality)
-            qt_bar = QHBoxLayout()
-            qt_bar.setContentsMargins(10, 6, 10, 8)
+            # Sleek dark bottom transport bar inside stage (stays accessible in fullscreen!)
+            ctrl_bar = QFrame()
+            ctrl_bar.setStyleSheet(
+                "QFrame { background-color: #09090B; border-top: 1px solid #27272A; "
+                "border-bottom-left-radius: 14px; border-bottom-right-radius: 14px; border-left: none; border-right: none; border-bottom: none; }"
+                "QLabel { color: #A1A1AA; background: transparent; }"
+            )
+            qt_bar = QHBoxLayout(ctrl_bar)
+            qt_bar.setContentsMargins(12, 8, 12, 8)
             qt_bar.setSpacing(6)
 
             for label, fn_name, arg in (
@@ -709,16 +615,15 @@ class YouTubePlayerWidget(QWidget):
                 ("+30s", "skip", "30"),
             ):
                 b = QPushButton(label)
-                b.setObjectName("primaryButton" if fn_name == "toggle" else "presetButton")
+                b.setObjectName("primaryButton" if fn_name == "toggle" else "secondaryButton")
                 b.clicked.connect(lambda _=False, f=fn_name, a=arg: self._dispatch_control(f, a))
                 qt_bar.addWidget(b)
 
             qt_bar.addStretch(1)
             spd_lbl = QLabel("Speed:")
-            spd_lbl.setObjectName("mutedText")
             qt_bar.addWidget(spd_lbl)
 
-            for rate in (0.75, 1.0, 1.25, 1.5, 1.75, 2.0):
+            for rate in (0.75, 1.0, 1.25, 1.5, 2.0):
                 b = QPushButton(f"{rate:g}x")
                 b.setObjectName("viewPill")
                 b.setProperty("active", "true" if rate == 1.0 else "false")
@@ -732,25 +637,68 @@ class YouTubePlayerWidget(QWidget):
             self.quality_combo.currentIndexChanged.connect(self._on_quality_changed)
             qt_bar.addWidget(self.quality_combo)
 
-            fs_btn = QPushButton("Fullscreen")
-            fs_btn.setObjectName("secondaryButton")
-            fs_btn.clicked.connect(lambda: self._dispatch_control("fullscreen", ""))
-            qt_bar.addWidget(fs_btn)
+            self.fs_btn = QPushButton("Fullscreen")
+            self.fs_btn.setObjectName("primaryButton")
+            self.fs_btn.setToolTip("Toggle Fullscreen (F / Esc)")
+            self.fs_btn.clicked.connect(self.toggle_fullscreen)
+            qt_bar.addWidget(self.fs_btn)
 
-            self.stage_layout.addLayout(qt_bar)
+            self.stage_layout.addWidget(ctrl_bar)
         else:
             fallback_box = QVBoxLayout()
             fallback_box.setContentsMargins(18, 18, 18, 18)
             fallback_box.setSpacing(6)
             self.fallback_lbl = QLabel(
-                "Ready to watch in standalone Distraction-Free Focus Window (zero suggested videos, 2x speed, YouTube Data Pack ready)."
+                "Playing in standalone Distraction-Free Focus Window (zero suggested videos, 2x speed, YouTube Data Pack ready)."
             )
+            self.fallback_lbl.setStyleSheet("color: #FAFAFA;")
             self.fallback_lbl.setWordWrap(True)
             fallback_box.addWidget(self.fallback_lbl)
             self.stage_layout.addLayout(fallback_box)
 
-        cl.addWidget(self.stage, 1)
-        outer.addWidget(card)
+        self._card_layout.addWidget(self.stage, 1)
+        outer.addWidget(self.card)
+
+    def _on_web_fullscreen_requested(self, request) -> None:
+        """Handle YouTube HTML5 requestFullscreen/exitFullscreen inside QtWebEngine."""
+        try:
+            want_fs = bool(request.toggleOn())
+            request.accept()
+            self._set_fullscreen(want_fs)
+        except Exception:
+            pass
+
+    def toggle_fullscreen(self) -> None:
+        self._set_fullscreen(not self._is_fullscreen)
+
+    def _set_fullscreen(self, enable: bool) -> None:
+        if enable == self._is_fullscreen:
+            return
+        if enable:
+            self._is_fullscreen = True
+            self._card_layout.removeWidget(self.stage)
+            if self._fs_window is None:
+                self._fs_window = _FullscreenStageWindow()
+                self._fs_window.exit_requested.connect(lambda: self._set_fullscreen(False))
+            self._fs_window.layout_box.addWidget(self.stage, 1)
+            self.stage.setVisible(True)
+            if hasattr(self, "fs_btn"):
+                self.fs_btn.setText("Exit Fullscreen")
+            self._fs_window.showFullScreen()
+            self._fs_window.raise_()
+            self._fs_window.activateWindow()
+        else:
+            self._is_fullscreen = False
+            if self._fs_window is not None:
+                self._fs_window.layout_box.removeWidget(self.stage)
+                self._fs_window.hide()
+            self._card_layout.addWidget(self.stage, 1)
+            if hasattr(self, "fs_btn"):
+                self.fs_btn.setText("Fullscreen")
+            if self._playback_mode == "embed" and self._web_view is not None:
+                self._web_view.page().runJavaScript(
+                    "if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen();"
+                )
 
     def _on_mode_changed(self) -> None:
         self._playback_mode = str(self.mode_combo.currentData() or "direct")
@@ -776,7 +724,8 @@ class YouTubePlayerWidget(QWidget):
             elif kind == "quality":
                 js = f"window.__alFocusQuality && window.__alFocusQuality('{arg}');"
             elif kind == "fullscreen":
-                js = "window.__alFocusFullscreen && window.__alFocusFullscreen();"
+                self.toggle_fullscreen()
+                return
             else:
                 return
         else:
@@ -789,7 +738,8 @@ class YouTubePlayerWidget(QWidget):
             elif kind == "quality":
                 js = f"window.setQuality && window.setQuality('{arg}');"
             elif kind == "fullscreen":
-                js = "window.toggleFullscreen && window.toggleFullscreen();"
+                self.toggle_fullscreen()
+                return
             else:
                 return
         self._web_view.page().runJavaScript(js)
@@ -812,9 +762,9 @@ class YouTubePlayerWidget(QWidget):
             self.load_url(self.url_input.text().strip(), title=self._current_title, auto_open=False)
 
     def load_from_input(self) -> None:
-        self.load_url(self.url_input.text().strip(), title="Class Recording Focus Player", auto_open=True)
+        self.load_url(self.url_input.text().strip(), title="Class Recording", auto_open=True)
 
-    def load_url(self, url: str, title: str = "Class Recording Focus Player", auto_open: bool = True) -> bool:
+    def load_url(self, url: str, title: str = "Class Recording", auto_open: bool = True) -> bool:
         vid = extract_youtube_video_id(url)
         if not vid:
             QMessageBox.warning(
@@ -826,7 +776,7 @@ class YouTubePlayerWidget(QWidget):
 
         self.url_input.setText(url)
         self._current_video_id = vid
-        self._current_title = title or "Class Recording Focus Player"
+        self._current_title = title or "Class Recording"
 
         direct_watch_url = f"https://www.youtube.com/watch?v={vid}"
         embed_player_url = self._server.url_for(vid, title=self._current_title, dark=(self._theme == "dark"))
@@ -848,11 +798,18 @@ class YouTubePlayerWidget(QWidget):
             _launch_app_mode_browser(f"https://m.youtube.com/watch?v={self._current_video_id}")
 
     def clear_video(self) -> None:
+        if self._is_fullscreen:
+            self._set_fullscreen(False)
         self._current_video_id = None
         if self._web_view is not None:
             self._web_view.setHtml("")
         self.stage.setVisible(False)
+        self.playback_closed.emit()
 
     def shutdown(self) -> None:
         self.clear_video()
+        if self._fs_window is not None:
+            self._fs_window.close()
+            self._fs_window.deleteLater()
+            self._fs_window = None
         self._server.stop()
